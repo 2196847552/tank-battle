@@ -30,7 +30,7 @@
 <body>
 <div id="wrap">
   <canvas id="game" width="1320" height="920"></canvas>
-  <div id="tip">WASD / 方向键 移动 · 空格 射击 · Z/X 换坦克 · Q/E 换炮弹 · P 暂停 · R 重开 · M 静音</div>
+  <div id="tip">WASD 移动 · 鼠标移动 360° 瞄准 · 按住左键朝准星前进 · 空格/右键 射击 · Z/X 换坦克 · Q/E 换炮弹 · P 暂停 · R 重开 · M 静音</div>
 </div>
 <pre id="testout"></pre>
 <script>
@@ -46,6 +46,9 @@ const HX = 440, HY = 12, HW = 208, HH = 436;
 const MAX_LEVEL = 5;
 const UP = 0, RIGHT = 1, DOWN = 2, LEFT = 3;
 const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
+const TAU = Math.PI * 2;
+const ROT_SPEED = 14;      // 玩家坦克自由旋转速度（弧度/秒）
+const PLAYER_R = 14;       // 玩家坦克 360° 自由移动时的碰撞半径
 const EMPTY = 0, BRICK = 1, STEEL = 2, WATER = 3, BASE = 4;
 const BASE_BX = 6, BASE_BY = 12, SPAWN_BX = 4, SPAWN_BY = 12;
 
@@ -169,7 +172,8 @@ const G = {
   grid: null, baseAlive: true, reason: '',
   player: null, bullets: [], enemies: [], effects: [], powerups: [],
   remaining: 0, stageTotal: 0, spawnTimer: 0, spawnIdx: 0, spawnCount: 0, nextId: 1,
-  timer: 0, shake: 0, time: 0, bonus: 0
+  timer: 0, shake: 0, time: 0, bonus: 0,
+  mouse: { x: 0, y: 0, active: false, down: false, fire: false }
 };
 
 const canvas = document.getElementById('game');
@@ -193,6 +197,25 @@ function withAlpha(hex, a) {
   return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
 }
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+// 角度归一到 (-PI, PI]，0 = 朝上，正方向 = 顺时针（向右）
+function angNorm(a) {
+  a = a % TAU;
+  if (a > Math.PI) a -= TAU;
+  if (a <= -Math.PI) a += TAU;
+  return a;
+}
+// 沿最短方向把角度 cur 转向 target，每次最多转 maxStep 弧度
+function turnToward(cur, target, maxStep) {
+  const d = angNorm(target - cur);
+  if (Math.abs(d) <= maxStep) return angNorm(cur + d);
+  return angNorm(cur + (d > 0 ? maxStep : -maxStep));
+}
+function angToDir(a) { return ((Math.round(angNorm(a) / (Math.PI / 2)) % 4) + 4) % 4; }
+function circleHitsBox(cx, cy, r, bx, by, bw, bh) {
+  const nx = clamp(cx, bx, bx + bw), ny = clamp(cy, by, by + bh);
+  const dx = cx - nx, dy = cy - ny;
+  return dx * dx + dy * dy < r * r;
+}
 function overlapBox(ax, ay, aw, ah, bx, by, bw, bh) {
   return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
 }
@@ -272,6 +295,7 @@ function sfx(name) {
 // =====================================================================
 function newGame() {
   G.score = 0; G.lives = 3; G.power = 1; G.kills = 0; G.reason = '';
+  G.mouse.active = false; G.mouse.down = false; G.mouse.fire = false;
   loadLevel(1);
 }
 function loadLevel(lvl) {
@@ -291,7 +315,7 @@ function loadLevel(lvl) {
   G.remaining = 6 + lvl * 3; G.stageTotal = G.remaining;
   G.spawnIdx = 0; G.spawnTimer = 1.2; G.spawnCount = 0;
   const td = TANKS[G.tank];
-  G.player = { x: SPAWN_BX * BIG, y: SPAWN_BY * BIG, dir: UP, speed: td.speed, alive: true, invuln: 2.6, fireCd: 0, tread: 0, armor: td.armor, maxArmor: td.armor };
+  G.player = { x: SPAWN_BX * BIG, y: SPAWN_BY * BIG, dir: UP, ang: 0, speed: td.speed, alive: true, invuln: 2.6, fireCd: 0, tread: 0, armor: td.armor, maxArmor: td.armor };
   G.state = 'intro'; G.timer = 1.4; G.shake = 0;
 }
 
@@ -358,6 +382,36 @@ function moveTank(t, dist, isPlayer, self) {
       }
       break;
     }
+  }
+}
+
+// —— 玩家专用：360° 自由移动（圆形碰撞 + 贴墙滑动），不再对齐网格 ——
+function playerBlocked(x, y) {
+  const cx = x + 16, cy = y + 16, r = PLAYER_R;
+  if (cx - r < 0 || cy - r < 0 || cx + r > FW || cy + r > FH) return true;
+  const c0 = Math.max(0, Math.floor((cx - r) / CELL)), c1 = Math.min(CG - 1, Math.floor((cx + r) / CELL));
+  const r0 = Math.max(0, Math.floor((cy - r) / CELL)), r1 = Math.min(CG - 1, Math.floor((cy + r) / CELL));
+  for (let rr2 = r0; rr2 <= r1; rr2++) for (let cc = c0; cc <= c1; cc++) {
+    if (G.grid[rr2 * CG + cc] !== EMPTY && circleHitsBox(cx, cy, r, cc * CELL, rr2 * CELL, CELL, CELL)) return true;
+  }
+  for (let i = 0; i < G.enemies.length; i++) {
+    const e = G.enemies[i];
+    if (e.alive && circleHitsBox(cx, cy, r, e.x, e.y, BIG, BIG)) return true;
+  }
+  return false;
+}
+function movePlayerFree(p, dx, dy) {
+  const dist = Math.hypot(dx, dy);
+  if (dist < 1e-6) return;
+  const steps = Math.max(1, Math.ceil(dist / 2.5));
+  const sx = dx / steps, sy = dy / steps;
+  for (let i = 0; i < steps; i++) {
+    let moved = false;
+    if (!playerBlocked(p.x + sx, p.y + sy)) { p.x += sx; p.y += sy; moved = true; }
+    else if (sx !== 0 && !playerBlocked(p.x + sx, p.y)) { p.x += sx; moved = true; }
+    else if (sy !== 0 && !playerBlocked(p.x, p.y + sy)) { p.y += sy; moved = true; }
+    if (moved) p.tread = (p.tread || 0) + Math.hypot(sx, sy);
+    else break;
   }
 }
 
@@ -447,14 +501,17 @@ function firePlayer() {
   if (cnt >= maxShots) return;
   const seq = ++G.volleySeq;
   const td = TANKS[G.tank];
-  const cx = p.x + 16 + DX[p.dir] * 20;
-  const cy = p.y + 16 + DY[p.dir] * 20;
+  const ang = p.ang === undefined ? p.dir * Math.PI / 2 : p.ang;
+  const fx = Math.sin(ang), fy = -Math.cos(ang);      // 车头朝向单位向量
+  const px = Math.cos(ang), py = Math.sin(ang);       // 右侧垂直单位向量
+  const cx = p.x + 16 + fx * 20;
+  const cy = p.y + 16 + fy * 20;
   const offsets = def.triple ? [-9, 0, 9] : [0];
-  const perpX = -DY[p.dir], perpY = DX[p.dir];
   for (let i = 0; i < offsets.length; i++) {
-    const ox = cx + perpX * offsets[i], oy = cy + perpY * offsets[i];
+    const ox = cx + px * offsets[i], oy = cy + py * offsets[i];
+    const sp = def.speed * td.bulletMul;
     G.bullets.push({
-      x: ox, y: oy, dir: p.dir, isPlayer: true, speed: def.speed * td.bulletMul, alive: true,
+      x: ox, y: oy, dir: angToDir(ang), ang: ang, vx: fx * sp, vy: fy * sp, isPlayer: true, speed: sp, alive: true,
       power: G.power, ammo: G.ammo, volley: seq, hitIds: []
     });
     G.effects.push({ type: 'muzzle', x: ox, y: oy, t: 0, life: 0.08 });
@@ -469,19 +526,29 @@ function firePlayer() {
 function updatePlayer(dt) {
   const p = G.player;
   if (!p) return;
+  if (p.ang === undefined) p.ang = p.dir * Math.PI / 2;
   p.invuln = Math.max(0, p.invuln - dt);
   p.fireCd = Math.max(0, p.fireCd - dt);
   if (!p.alive) return;
-  const want = heldDirs.length ? heldDirs[heldDirs.length - 1] : -1;
-  if (want >= 0) {
-    if (p.dir !== want) {
-      if (tryTurn(p, want, true, null)) moveTank(p, p.speed * dt, true, null);
-      else if (heldDirs.indexOf(p.dir) >= 0) moveTank(p, p.speed * dt, true, null);
-    } else {
-      moveTank(p, p.speed * dt, true, null);
-    }
+  const m = G.mouse;
+  const cx = p.x + 16, cy = p.y + 16;
+  // 键盘方向（WASD / 方向键）合成一个向量，支持斜向
+  let kx = 0, ky = 0;
+  for (let i = 0; i < heldDirs.length; i++) { kx += DX[heldDirs[i]]; ky += DY[heldDirs[i]]; }
+  const klen = Math.hypot(kx, ky);
+  let vx = 0, vy = 0;
+  if (m.active) {
+    // 鼠标瞄准：车头 360° 平滑转向准星
+    p.ang = turnToward(p.ang, Math.atan2(m.x - cx, -(m.y - cy)), ROT_SPEED * dt);
+    if (klen > 0) { vx = kx / klen; vy = ky / klen; }           // 键盘走位（侧移）
+    else if (m.down) { vx = Math.sin(p.ang); vy = -Math.cos(p.ang); } // 按住左键沿车头方向前进
+  } else if (klen > 0) {
+    vx = kx / klen; vy = ky / klen;
+    p.ang = turnToward(p.ang, Math.atan2(vx, -vy), ROT_SPEED * dt);
   }
-  if ((keys['Space'] || keys['KeyJ']) && p.fireCd <= 0) firePlayer();
+  if (vx !== 0 || vy !== 0) movePlayerFree(p, vx * p.speed * dt, vy * p.speed * dt);
+  p.dir = angToDir(p.ang);
+  if ((keys['Space'] || keys['KeyJ'] || m.fire) && p.fireCd <= 0) firePlayer();
 }
 function hitPlayer() {
   const p = G.player;
@@ -511,7 +578,7 @@ function hitPlayer() {
       addExplosion(e.x + 16, e.y + 16, true);
     }
   }
-  p.x = SPAWN_BX * BIG; p.y = SPAWN_BY * BIG; p.dir = UP;
+  p.x = SPAWN_BX * BIG; p.y = SPAWN_BY * BIG; p.dir = UP; p.ang = 0;
   p.alive = true; p.invuln = 2.6; p.fireCd = 0.2;
   p.armor = td.armor; p.maxArmor = td.armor;
 }
@@ -562,7 +629,8 @@ function fireEnemy(e) {
   if (cnt >= 4) return;
   const cx = e.x + 16 + DX[e.dir] * 20;
   const cy = e.y + 16 + DY[e.dir] * 20;
-  G.bullets.push({ x: cx, y: cy, dir: e.dir, isPlayer: false, speed: 200 + G.level * 12, alive: true, power: 1 });
+  const sp = 200 + G.level * 12;
+  G.bullets.push({ x: cx, y: cy, dir: e.dir, vx: DX[e.dir] * sp, vy: DY[e.dir] * sp, isPlayer: false, speed: sp, alive: true, power: 1 });
 }
 function pickEnemyDir(e, failedAhead) {
   const r = Math.random();
@@ -767,7 +835,8 @@ function checkBullet(b) {
     }
   } else {
     const p = G.player;
-    if (p && p.alive && insideRect(b.x, b.y, p.x, p.y, BIG)) {
+    const dcx = b.x - (p ? p.x + 16 : 0), dcy = b.y - (p ? p.y + 16 : 0);
+    if (p && p.alive && dcx * dcx + dcy * dcy < 16 * 16) {
       b.alive = false;
       if (p.invuln > 0) { addSpark(b.x, b.y); return; }
       hitPlayer();
@@ -775,14 +844,19 @@ function checkBullet(b) {
     }
   }
 }
+function bulletUnit(b) {
+  if (b.vx !== undefined && b.vy !== undefined && b.speed) return [b.vx / b.speed, b.vy / b.speed];
+  return [DX[b.dir], DY[b.dir]];
+}
 function updateBullets(dt) {
   for (let i = 0; i < G.bullets.length; i++) {
     const b = G.bullets[i];
     if (!b.alive) continue;
+    const u = bulletUnit(b);
     let rem = b.speed * dt;
     while (rem > 1e-4 && b.alive) {
       const step = Math.min(rem, 4); rem -= step;
-      b.x += DX[b.dir] * step; b.y += DY[b.dir] * step;
+      b.x += u[0] * step; b.y += u[1] * step;
       checkBullet(b);
     }
   }
@@ -899,8 +973,44 @@ window.addEventListener('keyup', function (e) {
   }
 });
 window.addEventListener('blur', function () {
+  G.mouse.down = false; G.mouse.fire = false;
   if (G.state === 'playing') G.state = 'paused';
 });
+// —— 鼠标控制：移动瞄准（360°）、按住左键朝准星前进、右键开火 ——
+function mouseCanvasPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  return { x: (e.clientX - rect.left) * (W / rect.width), y: (e.clientY - rect.top) * (H / rect.height) };
+}
+function updateMouse(e) {
+  const m = G.mouse, pt = mouseCanvasPos(e);
+  const fx = pt.x - FX, fy = pt.y - FY;
+  if (fx >= 0 && fx <= FW && fy >= 0 && fy <= FH) { m.x = fx; m.y = fy; m.active = true; return true; }
+  return false;
+}
+canvas.addEventListener('mousemove', function (e) {
+  if (G.state === 'playing') updateMouse(e);
+});
+canvas.addEventListener('mousedown', function (e) {
+  if (G.state !== 'playing') return;
+  const pt = mouseCanvasPos(e);
+  for (let i = 0; i < G.tankRects.length; i++) {
+    const r = G.tankRects[i];
+    if (pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h) return;
+  }
+  for (let i = 0; i < G.ammoRects.length; i++) {
+    const r = G.ammoRects[i];
+    if (pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h) return;
+  }
+  if (!updateMouse(e)) return;
+  if (e.button === 0) { G.mouse.down = true; e.preventDefault(); }
+  else if (e.button === 2) { G.mouse.fire = true; e.preventDefault(); }
+});
+window.addEventListener('mouseup', function (e) {
+  if (e.button === 0) G.mouse.down = false;
+  if (e.button === 2) G.mouse.fire = false;
+});
+canvas.addEventListener('mouseleave', function () { G.mouse.down = false; G.mouse.fire = false; });
+canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 canvas.addEventListener('click', function (e) {
   if (G.state === 'title' || G.state === 'gameover' || G.state === 'victory') { newGame(); return; }
   const rect = canvas.getBoundingClientRect();
@@ -946,7 +1056,7 @@ function drawTag(cx, cy, text, bg, fg, scale, pointUp) {
   ctx.restore();
 }
 
-function drawTank(c, x, y, dir, pal, tread, scale) {
+function drawTank(c, x, y, dir, pal, tread, scale, ang) {
   scale = scale || 1;
   c.save();
   c.translate(x, y);
@@ -954,7 +1064,9 @@ function drawTank(c, x, y, dir, pal, tread, scale) {
   // 阴影
   c.fillStyle = 'rgba(0,0,0,0.38)';
   c.beginPath(); c.ellipse(16, 29.5, 13, 3, 0, 0, Math.PI * 2); c.fill();
-  c.translate(16, 16); c.rotate(dir * Math.PI / 2); c.translate(-16, -16);
+  c.translate(16, 16);
+  c.rotate(ang === undefined ? dir * Math.PI / 2 : ang);
+  c.translate(-16, -16);
   c.lineWidth = 1; c.strokeStyle = 'rgba(8,12,18,0.78)';
   // 履带
   rr(c, 1, 3, 7, 27, 2.5); c.fillStyle = pal.track; c.fill(); c.stroke();
@@ -1164,18 +1276,19 @@ function drawPlayer() {
   const p = G.player;
   if (!p || !p.alive) return;
   const px = FX + Math.round(p.x), py = FY + Math.round(p.y);
-  drawTank(ctx, px, py, p.dir, tankPal(), p.tread, 1);
+  const pcx = px + 16, pcy = py + 16;
+  drawTank(ctx, px, py, p.dir, tankPal(), p.tread, 1, p.ang === undefined ? undefined : p.ang);
   // 常亮绿色光圈，一眼找到自己
   const pulse = 0.5 + 0.5 * Math.sin(G.time * 5);
   ctx.save();
   ctx.strokeStyle = 'rgba(120,255,165,' + (0.32 + 0.36 * pulse) + ')';
   ctx.lineWidth = 1.8;
-  rr(ctx, px - 3, py - 3, 38, 38, 6); ctx.stroke();
+  ctx.beginPath(); ctx.arc(pcx, pcy, 21.5, 0, TAU); ctx.stroke();
   // 重装型剩余装甲：外圈钢蓝色护甲环
   if (p.armor > 0) {
     ctx.strokeStyle = 'rgba(190,215,255,0.9)';
     ctx.lineWidth = 1.5;
-    rr(ctx, px - 5.5, py - 5.5, 43, 43, 8); ctx.stroke();
+    ctx.beginPath(); ctx.arc(pcx, pcy, 24, 0, TAU); ctx.stroke();
   }
   ctx.restore();
   // 头顶「你」标记（贴近战场顶部时自动翻到坦克下方，避免被裁掉）
@@ -1196,6 +1309,34 @@ function drawPlayer() {
     ctx.restore();
   }
 }
+function drawAim() {
+  const m = G.mouse, p = G.player;
+  if (!m.active || G.state !== 'playing' || !p || !p.alive) return;
+  const ang = p.ang === undefined ? p.dir * Math.PI / 2 : p.ang;
+  const px = FX + p.x + 16, py = FY + p.y + 16;
+  const ax = FX + m.x, ay = FY + m.y;
+  ctx.save();
+  // 炮口到准星的瞄准虚线
+  ctx.strokeStyle = 'rgba(125,255,165,0.30)';
+  ctx.lineWidth = 1.2; ctx.setLineDash([5, 6]);
+  ctx.beginPath();
+  ctx.moveTo(px + Math.sin(ang) * 24, py - Math.cos(ang) * 24);
+  ctx.lineTo(ax, ay);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // 准星
+  const pulse = 0.5 + 0.5 * Math.sin(G.time * 6);
+  ctx.strokeStyle = 'rgba(150,255,180,' + (0.55 + 0.35 * pulse) + ')';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.arc(ax, ay, 8 + pulse * 2, 0, TAU); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(ax - 14, ay); ctx.lineTo(ax - 5, ay);
+  ctx.moveTo(ax + 5, ay); ctx.lineTo(ax + 14, ay);
+  ctx.moveTo(ax, ay - 14); ctx.lineTo(ax, ay - 5);
+  ctx.moveTo(ax, ay + 5); ctx.lineTo(ax, ay + 14);
+  ctx.stroke();
+  ctx.restore();
+}
 function drawBullets() {
   for (let i = 0; i < G.bullets.length; i++) {
     const b = G.bullets[i];
@@ -1203,14 +1344,15 @@ function drawBullets() {
     const idx = b.ammo || 0;
     const def = AMMO[idx];
     const bx = FX + b.x, by = FY + b.y;
+    const bu = bulletUnit(b);
     ctx.save();
     if (b.isPlayer && idx === 1) {
       // 穿甲弹：细长光梭 + 拖尾
       ctx.shadowBlur = 9; ctx.shadowColor = 'rgba(90,225,255,0.95)';
       ctx.strokeStyle = '#63e6ff'; ctx.lineWidth = 3; ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(bx - DX[b.dir] * 9, by - DY[b.dir] * 9);
-      ctx.lineTo(bx + DX[b.dir] * 3, by + DY[b.dir] * 3);
+      ctx.moveTo(bx - bu[0] * 9, by - bu[1] * 9);
+      ctx.lineTo(bx + bu[0] * 3, by + bu[1] * 3);
       ctx.stroke();
       ctx.shadowBlur = 0;
       ctx.fillStyle = '#f0feff';
@@ -1461,8 +1603,8 @@ function drawSidebar() {
   ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 390, HW - 24, 1);
   ctx.font = '10px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#8ea2bf';
-  ctx.fillText('WASD 移动 · 空格 射击', x, y0 + 396);
-  ctx.fillText('P 暂停 · R 重开 · M 静音', x, y0 + 409);
+  ctx.fillText('WASD 移动 · 鼠标瞄准 · 左键前进', x, y0 + 396);
+  ctx.fillText('空格/右键 射击 · P 暂停 · R 重开', x, y0 + 409);
   ctx.font = 'bold 10px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#8df7aa';
   ctx.fillText('你 = 绿色系坦克（头顶「你」）', x, y0 + 422);
@@ -1554,39 +1696,40 @@ function drawTitle() {
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.font = 'bold 12px Consolas, monospace';
   ctx.fillStyle = '#5f88c9';
-  ctx.fillText('C L A S S I C   A R C A D E', W / 2, 38);
+  ctx.fillText('C L A S S I C   A R C A D E', W / 2, 32);
 
-  const tg = ctx.createLinearGradient(0, 56, 0, 124);
+  const tg = ctx.createLinearGradient(0, 44, 0, 110);
   tg.addColorStop(0, '#d6ffe2'); tg.addColorStop(0.5, '#63ef8f'); tg.addColorStop(1, '#1fa85a');
   ctx.save();
   ctx.font = '900 74px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.shadowColor = 'rgba(60,230,120,0.45)'; ctx.shadowBlur = 26;
   ctx.fillStyle = tg;
-  ctx.fillText('坦克大战', W / 2, 92);
+  ctx.fillText('坦克大战', W / 2, 82);
   ctx.restore();
   ctx.font = 'bold 15px Consolas, monospace';
   ctx.fillStyle = '#7fb2ff';
-  ctx.fillText('T A N K   B A T T L E', W / 2, 146);
+  ctx.fillText('T A N K   B A T T L E', W / 2, 128);
 
-  const ty = 216;
+  const ty = 190;
   drawTank(ctx, W / 2 - 150, ty - 32, UP, PAL.player, 0, 2);
   drawTag(W / 2 - 118, ty - 50, '你', '#7dffa5', '#062010', 1.5);
   drawTank(ctx, W / 2 - 14, ty - 32, DOWN, PAL.scout, 0, 2);
   drawTank(ctx, W / 2 + 70, ty - 32, DOWN, PAL.armored, 0, 2);
 
-  const bx = W / 2 - 196, by = 254, bw = 392, bh = 140;
+  const bx = W / 2 - 196, by = 226, bw = 392, bh = 162;
   rr(ctx, bx, by, bw, bh, 12);
   ctx.fillStyle = 'rgba(13,19,31,0.92)'; ctx.fill();
   ctx.strokeStyle = '#26364f'; ctx.lineWidth = 1.5; ctx.stroke();
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   const lines = [
-    ['W A S D / 方向键', '移动你的坦克'],
-    ['空格 / J', '发射炮弹'],
-    ['Z / X', '切换坦克类型（或点右侧面板）'],
-    ['Q / E / 1-4', '切换炮弹类型（或点右侧面板）'],
+    ['鼠标移动', '360° 瞄准，坦克跟着转向准星'],
+    ['按住左键', '朝准星方向自由前进'],
+    ['W A S D / 方向键', '八方向走位（不碰鼠标也能玩）'],
+    ['空格 / J / 鼠标右键', '朝准星方向开火'],
+    ['Z / X · Q / E', '切换坦克类型 / 切换炮弹类型'],
     ['P / R / M', '暂停 / 重新开始 / 静音']
   ];
-  let ly = by + 18;
+  let ly = by + 17;
   for (let i = 0; i < lines.length; i++) {
     ctx.font = 'bold 12px Consolas, monospace';
     ctx.fillStyle = '#ffd75e';
@@ -1594,12 +1737,12 @@ function drawTitle() {
     ctx.font = '13px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
     ctx.fillStyle = '#c7d5ea';
     ctx.fillText(lines[i][1], bx + 168, ly);
-    ly += 25;
+    ly += 24;
   }
   ctx.textAlign = 'center';
   ctx.font = '12px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#8aa0be';
-  ctx.fillText('守住底部金色基地 · 4 种坦克 · 4 种炮弹 · 共 5 关', W / 2, 405);
+  ctx.fillText('守住底部金色基地 · 360° 自由转向 · 4 种坦克 · 4 种炮弹 · 共 5 关', W / 2, 403);
 
   const a = 0.55 + 0.45 * Math.sin(G.time * 4);
   ctx.font = 'bold 17px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
@@ -1632,12 +1775,14 @@ function render() {
   drawPowerups();
   drawEnemies();
   drawPlayer();
+  drawAim();
   drawBullets();
   drawEffects();
   ctx.restore();
 
   drawSidebar();
   drawOverlay();
+  canvas.style.cursor = G.state === 'playing' ? 'crosshair' : 'pointer';
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 
@@ -1647,6 +1792,8 @@ function render() {
 function runSelfTest() {
   G.muted = true;
   G.ammo = 0; G.volleySeq = 0; G.tank = 0;
+  G.mouse.active = false; G.mouse.down = false; G.mouse.fire = false;
+  keys['Space'] = false; keys['KeyJ'] = false; heldDirs.length = 0;
   const out = [];
   const check = function (ok, name) { out.push((ok ? '[PASS] ' : '[FAIL] ') + name); };
 
@@ -1702,19 +1849,33 @@ function runSelfTest() {
   check(p.y < y0 - 20 && p.x === x0, '玩家坦克按方向键平滑移动');
   heldDirs.length = 0;
 
-  // 4 转向对齐
+  // 4 鼠标瞄准 360° 自由旋转
   newGame(); G.state = 'playing'; G.grid.fill(EMPTY); G.enemies = []; G.bullets = []; G.remaining = 1; G.spawnTimer = 99999;
-  p.x = 4 * BIG; p.y = 10 * BIG + 13;
-  const turned = tryTurn(p, LEFT, true, null);
-  check(turned && p.dir === LEFT && p.y === 10 * BIG, '转向时自动对齐网格，不会卡墙');
+  heldDirs.length = 0;
+  const pm = G.player;
+  const pcx = pm.x + 16, pcy = pm.y + 16;
+  G.mouse.down = false; G.mouse.fire = false; G.mouse.active = true;
+  let aimOk = true, wrapOk = true;
+  const aimCases = [[120, 0, Math.PI / 2, RIGHT], [0, 120, Math.PI, DOWN], [-120, 0, -Math.PI / 2, LEFT], [-80, -80, -Math.PI / 4, UP]];
+  for (let k = 0; k < aimCases.length; k++) {
+    const ac = aimCases[k];
+    G.mouse.x = pcx + ac[0]; G.mouse.y = pcy + ac[1];
+    for (let i = 0; i < 30; i++) update(1 / 60);
+    if (Math.abs(angNorm(pm.ang - ac[2])) > 0.02 || pm.dir !== ac[3]) aimOk = false;
+  }
+  if (Math.abs(angNorm(turnToward(3.0, -3.0, 10) - (-3.0))) > 1e-9) wrapOk = false;
+  G.mouse.active = false;
+  check(aimOk && wrapOk, '鼠标移动可让坦克 360° 转向任意角度（跨 ±180° 走最短路径）');
 
-  // 5 钢墙阻挡
-  G.grid.fill(EMPTY); setBig(4, 9, STEEL); G.enemies = []; G.bullets = [];
-  p.x = 4 * BIG; p.y = 10 * BIG; p.dir = UP;
+  // 5 钢墙阻挡（自由移动按圆形碰撞判定）
+  newGame(); G.state = 'playing'; G.grid.fill(EMPTY); setBig(4, 9, STEEL); G.enemies = []; G.bullets = []; G.remaining = 1; G.spawnTimer = 99999;
+  const p5 = G.player;
+  p5.x = 4 * BIG; p5.y = 10 * BIG; p5.dir = UP; p5.ang = 0; p5.invuln = 0;
+  G.mouse.active = false; G.mouse.down = false;
   heldDirs.length = 0; heldDirs.push(UP);
   for (let i = 0; i < 40; i++) update(1 / 60);
   heldDirs.length = 0;
-  check(p.y === 10 * BIG && p.x === 4 * BIG, '钢墙阻挡坦克前进');
+  check(p5.y > 317.5 && p5.y < 321 && Math.abs(p5.x - 4 * BIG) < 0.01, '钢墙阻挡坦克前进');
 
   // 6 炮弹击碎砖墙
   G.grid.fill(EMPTY); setBig(4, 9, BRICK); G.bullets = [{ x: 144, y: 312, dir: UP, isPlayer: true, speed: 370, alive: true, power: 1 }];
@@ -1799,12 +1960,14 @@ function runSelfTest() {
   G.bullets = [{ x: 144, y: 312, dir: UP, isPlayer: true, speed: 370, alive: true, power: 1 }];
   updateBullets(1 / 30);
   check(G.bullets[0].alive && G.bullets[0].y < 305, '炮弹可以飞越水面');
-  p.x = 4 * BIG; p.y = 10 * BIG; p.dir = UP;
+  const p17 = G.player;
+  p17.x = 4 * BIG; p17.y = 10 * BIG; p17.dir = UP; p17.ang = 0; p17.invuln = 0;
   G.state = 'playing'; G.remaining = 1; G.spawnTimer = 99999; G.enemies = []; G.bullets = []; G.baseAlive = true;
+  G.mouse.active = false; G.mouse.down = false;
   heldDirs.length = 0; heldDirs.push(UP);
   for (let i = 0; i < 20; i++) update(1 / 60);
   heldDirs.length = 0;
-  check(p.y === 10 * BIG, '坦克无法进入水面');
+  check(p17.y > 317.5 && p17.y < 321 && Math.abs(p17.x - 4 * BIG) < 0.01, '坦克无法进入水面');
 
   // 18 穿甲弹：一级火力即可击穿钢墙
   G.grid.fill(EMPTY); setBig(4, 9, STEEL); G.enemies = []; G.bullets = [];
@@ -1896,6 +2059,58 @@ function runSelfTest() {
   check(fastOk && heavyOk && heavy2Ok && powerOk, '疾风型更快 / 重装型多抗一炮 / 火力型装填与弹速更快');
   setTank(0); G.ammo = 0;
 
+  // 26 鼠标左键朝准星前进
+  newGame(); G.state = 'playing'; G.grid.fill(EMPTY); G.enemies = []; G.bullets = []; G.remaining = 1; G.spawnTimer = 99999;
+  const p26 = G.player;
+  p26.x = 4 * BIG; p26.y = 8 * BIG; p26.ang = 0; p26.invuln = 0;
+  keys['Space'] = false; keys['KeyJ'] = false;
+  G.mouse.active = true; G.mouse.down = true; G.mouse.fire = false;
+  G.mouse.x = p26.x + 16; G.mouse.y = p26.y + 16 - 150;
+  const y26 = p26.y;
+  for (let i = 0; i < 30; i++) update(1 / 60);
+  const upOk = p26.y < y26 - 30 && Math.abs(p26.x - 4 * BIG) < 0.01 && Math.abs(angNorm(p26.ang)) < 0.02;
+  G.mouse.x = p26.x + 16 + 150; G.mouse.y = p26.y + 16;
+  const x26 = p26.x;
+  for (let i = 0; i < 40; i++) update(1 / 60);
+  const rightOk = p26.x > x26 + 25 && Math.abs(angNorm(p26.ang - Math.PI / 2)) < 0.1 && p26.dir === RIGHT;
+  G.mouse.active = false; G.mouse.down = false;
+  check(upOk && rightOk, '按住鼠标左键，坦克朝准星方向自由前进');
+
+  // 27 键盘斜向自由走位
+  newGame(); G.state = 'playing'; G.grid.fill(EMPTY); G.enemies = []; G.bullets = []; G.remaining = 1; G.spawnTimer = 99999;
+  const p27 = G.player;
+  p27.x = 4 * BIG; p27.y = 7 * BIG; p27.ang = 0; p27.invuln = 0;
+  heldDirs.length = 0; heldDirs.push(UP); heldDirs.push(RIGHT);
+  for (let i = 0; i < 30; i++) update(1 / 60);
+  heldDirs.length = 0;
+  const d27 = Math.hypot(p27.x - 4 * BIG, p27.y - 7 * BIG);
+  check(p27.x > 4 * BIG + 15 && p27.y < 7 * BIG - 15 && Math.abs(angNorm(p27.ang - Math.PI / 4)) < 0.05 && d27 > 30, 'WASD 支持斜向自由走位，车头跟着转向');
+
+  // 28 任意角度开火与散弹排布
+  newGame(); G.state = 'playing'; G.grid.fill(EMPTY); G.enemies = []; G.bullets = []; G.remaining = 1; G.spawnTimer = 99999;
+  const p28 = G.player;
+  p28.x = 4 * BIG; p28.y = 6 * BIG; p28.ang = 0.6; p28.fireCd = 0;
+  G.power = 1; G.ammo = 0;
+  firePlayer();
+  const b28 = G.bullets[0];
+  const evx = Math.sin(0.6) * 370, evy = -Math.cos(0.6) * 370;
+  let fireOk = !!b28 && Math.abs(b28.vx - evx) < 1e-6 && Math.abs(b28.vy - evy) < 1e-6;
+  const sx28 = b28.x, sy28 = b28.y;
+  for (let i = 0; i < 5; i++) updateBullets(1 / 30);
+  const dx28 = b28.x - sx28, dy28 = b28.y - sy28;
+  const moved28 = Math.hypot(dx28, dy28);
+  const ux = Math.sin(0.6), uy = -Math.cos(0.6);
+  const alongOk = Math.abs(dx28 * ux + dy28 * uy - moved28) < 0.01 && Math.abs(dx28 * (-uy) + dy28 * ux) < 0.01;
+  fireOk = fireOk && b28.alive && moved28 > 50 && alongOk;
+  G.bullets = []; G.ammo = 2; p28.fireCd = 0;
+  firePlayer();
+  const sp28 = G.bullets.slice();
+  const sxSet = {}, sySet = {};
+  sp28.forEach(function (b) { sxSet[Math.round(b.x * 10)] = true; sySet[Math.round(b.y * 10)] = true; });
+  const spread28 = sp28.length === 3 && Object.keys(sxSet).length === 3 && Object.keys(sySet).length === 3;
+  check(fireOk && spread28, '炮弹沿任意角度发射，散弹垂直于炮管方向排开');
+  G.ammo = 0; G.power = 1;
+
   const passed = out.filter(function (s) { return s.indexOf('[PASS]') === 0; }).length;
   const failed = out.length - passed;
   return { text: out.join('\n') + '\n\nSelf-test: ' + passed + ' passed, ' + failed + ' failed.', failed: failed, passed: passed };
@@ -1912,15 +2127,26 @@ if (params.has('selftest')) {
   //  主循环
   // =====================================================================
   const DEMO = params.has('demo');
+  const AIM = parseFloat(params.get('aim') || '35') * Math.PI / 180;
+  function demoDrive() {
+    // 模拟鼠标：准星放在玩家前方 AIM 角度处，按住左键 + 右键开火
+    const pl = G.player;
+    if (!pl) return;
+    G.mouse.active = true;
+    G.mouse.down = true;
+    G.mouse.fire = true;
+    G.mouse.x = pl.x + 16 + Math.sin(AIM) * 190;
+    G.mouse.y = pl.y + 16 - Math.cos(AIM) * 190;
+    keys['Space'] = false;
+  }
   if (DEMO) {
-    // ?demo=1&t=4 —— 直接快进模拟若干秒，用于截图核对实际战斗画面
+    // ?demo=1&t=4&aim=35 —— 直接快进模拟若干秒，用于截图核对实际战斗画面
     newGame();
     if (params.has('ammo')) G.ammo = clamp(parseInt(params.get('ammo'), 10) || 0, 0, AMMO.length - 1);
     if (params.has('tank')) { G.tank = clamp(parseInt(params.get('tank'), 10) || 0, 0, TANKS.length - 1); loadLevel(G.level); }
     const secs = parseFloat(params.get('t') || '4');
     for (let i = 0; i < Math.floor(secs * 60); i++) {
-      keys['Space'] = true;
-      if (heldDirs.indexOf(UP) < 0) { heldDirs.length = 0; heldDirs.push(UP); }
+      demoDrive();
       update(1 / 60);
     }
   }
@@ -1930,10 +2156,7 @@ if (params.has('selftest')) {
     lastT = now;
     if (dt > 0.05) dt = 0.05;
     if (dt < 0) dt = 0;
-    if (DEMO) {
-      keys['Space'] = true;
-      if (heldDirs.indexOf(UP) < 0) { heldDirs.length = 0; heldDirs.push(UP); }
-    }
+    if (DEMO) demoDrive();
     update(dt);
     render();
     requestAnimationFrame(frame);
