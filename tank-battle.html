@@ -30,7 +30,7 @@
 <body>
 <div id="wrap">
   <canvas id="game" width="1320" height="920"></canvas>
-  <div id="tip">WASD 移动 · 鼠标移动 360° 瞄准 · 按住左键朝准星前进 · 空格/右键 射击 · Z/X 换坦克 · Q/E 换炮弹 · P 暂停 · R 重开 · M 静音</div>
+  <div id="tip">WASD 移动 · 鼠标移动 360° 瞄准 · 按住左键朝准星前进 · 空格/右键 射击 · Z/X 换坦克 · Q/E 换炮弹 · B/N 换地图 · P 暂停 · R 重开 · M 静音</div>
 </div>
 <pre id="testout"></pre>
 <script>
@@ -42,7 +42,7 @@
 const W = 660, H = 460, SCALE = 2;
 const BIG = 32, CELL = 16, GRID = 13, CG = 26;
 const FX = 12, FY = 12, FW = GRID * BIG, FH = GRID * BIG;
-const HX = 440, HY = 12, HW = 208, HH = 436;
+const HX = 440, HY = 12, HW = 208, HH = 444;
 const MAX_LEVEL = 5;
 const UP = 0, RIGHT = 1, DOWN = 2, LEFT = 3;
 const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
@@ -162,6 +162,39 @@ const AMMO = [
   { name: '高爆弹', color: '#ff6a4a', core: '#fff3d6', speed: 300, reload: 0.56, maxShots: 1, extraAtP2: false, steel: false, pierce: false, blast: 26, radius: 5.4, triple: false }
 ];
 
+// 地图样式（主题）：经典战场 / 雪地 / 沙漠 / 夜战霓虹。
+// 只替换战场地面、砖墙、钢墙、水面的配色，不改动地形生成、碰撞与射击规则。
+const THEMES = [
+  {
+    name: '经典战场', short: '经典',
+    fieldBg: '#0e131e', frame: '#1a2940', gridLine: 'rgba(120,150,200,0.055)', corner: '#49d6e6',
+    brick: { bg: '#331913', main: '#b5492f', light: '#e2734f', dark: '#7d2c1c' },
+    steel: { bg: '#5a6579', face: '#97a3b6', light: '#dbe4f2', edge: '#3b4455', rivet: '#7c889c', glint: '#e6eef9' },
+    water: { bg: '#0f3357', w1: 'rgba(96,196,255,0.6)', w2: 'rgba(170,230,255,0.35)' }
+  },
+  {
+    name: '雪地', short: '雪地',
+    fieldBg: '#dfeaf2', frame: '#9db9cf', gridLine: 'rgba(70,110,150,0.10)', corner: '#5fa8d6',
+    brick: { bg: '#5b6a78', main: '#c8d4de', light: '#ffffff', dark: '#8a99a8' },
+    steel: { bg: '#7e8fa3', face: '#c2d2e0', light: '#ffffff', edge: '#546274', rivet: '#93a5b8', glint: '#ffffff' },
+    water: { bg: '#2f6f96', w1: 'rgba(190,235,255,0.7)', w2: 'rgba(255,255,255,0.4)' }
+  },
+  {
+    name: '沙漠', short: '沙漠',
+    fieldBg: '#d9b878', frame: '#8a6a35', gridLine: 'rgba(120,80,30,0.10)', corner: '#e8a94d',
+    brick: { bg: '#6b3a1e', main: '#c97b43', light: '#eda86b', dark: '#8a4a24' },
+    steel: { bg: '#5c4a33', face: '#a8895c', light: '#e8d3a4', edge: '#382c1c', rivet: '#c2a274', glint: '#fff3d6' },
+    water: { bg: '#1e6f7a', w1: 'rgba(120,230,220,0.6)', w2: 'rgba(220,255,250,0.35)' }
+  },
+  {
+    name: '夜战霓虹', short: '霓虹',
+    fieldBg: '#0a0616', frame: '#241436', gridLine: 'rgba(180,90,255,0.07)', corner: '#ff4fd8',
+    brick: { bg: '#2a0f33', main: '#b43fc0', light: '#ff7ae0', dark: '#6a1f78' },
+    steel: { bg: '#1c3a4a', face: '#3fa8c8', light: '#b6f2ff', edge: '#122630', rivet: '#6fc8e0', glint: '#e6fbff' },
+    water: { bg: '#0b1f3a', w1: 'rgba(110,140,255,0.6)', w2: 'rgba(190,210,255,0.35)' }
+  }
+];
+
 // =====================================================================
 //  全局状态
 // =====================================================================
@@ -169,6 +202,7 @@ const G = {
   state: 'title', level: 1, score: 0, lives: 3, power: 1, kills: 0, muted: false,
   ammo: 0, volleySeq: 0, ammoRects: [],
   tank: 0, tankRects: [],
+  theme: 0, themeRects: [],
   grid: null, baseAlive: true, reason: '',
   player: null, bullets: [], enemies: [], effects: [], powerups: [],
   remaining: 0, stageTotal: 0, spawnTimer: 0, spawnIdx: 0, spawnCount: 0, nextId: 1,
@@ -485,6 +519,12 @@ function setTank(i) {
   }
 }
 function cycleTank(d) { setTank(G.tank + d); }
+// 地图样式切换：B/N 循环、标题页或右侧面板点击；当前选择跨关保留
+function setTheme(i) {
+  i = ((i % THEMES.length) + THEMES.length) % THEMES.length;
+  if (i !== G.theme) { G.theme = i; sfx('select'); }
+}
+function cycleTheme(d) { setTheme(G.theme + d); }
 function firePlayer() {
   const p = G.player;
   if (!p || !p.alive) return;
@@ -956,6 +996,8 @@ window.addEventListener('keydown', function (e) {
   if (e.code === 'KeyE') cycleAmmo(1);
   if (e.code === 'KeyZ') cycleTank(-1);
   if (e.code === 'KeyX') cycleTank(1);
+  if (e.code === 'KeyB') cycleTheme(-1);
+  if (e.code === 'KeyN') cycleTheme(1);
   if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4') {
     setAmmo(parseInt(e.code.slice(5), 10) - 1);
   }
@@ -1001,6 +1043,10 @@ canvas.addEventListener('mousedown', function (e) {
     const r = G.ammoRects[i];
     if (pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h) return;
   }
+  for (let i = 0; i < G.themeRects.length; i++) {
+    const r = G.themeRects[i];
+    if (pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h) return;
+  }
   if (!updateMouse(e)) return;
   if (e.button === 0) { G.mouse.down = true; e.preventDefault(); }
   else if (e.button === 2) { G.mouse.fire = true; e.preventDefault(); }
@@ -1012,10 +1058,14 @@ window.addEventListener('mouseup', function (e) {
 canvas.addEventListener('mouseleave', function () { G.mouse.down = false; G.mouse.fire = false; });
 canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 canvas.addEventListener('click', function (e) {
-  if (G.state === 'title' || G.state === 'gameover' || G.state === 'victory') { newGame(); return; }
   const rect = canvas.getBoundingClientRect();
   const lx = (e.clientX - rect.left) * (W / rect.width);
   const ly = (e.clientY - rect.top) * (H / rect.height);
+  for (let i = 0; i < G.themeRects.length; i++) {
+    const r = G.themeRects[i];
+    if (lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h) { setTheme(i); return; }
+  }
+  if (G.state === 'title' || G.state === 'gameover' || G.state === 'victory') { newGame(); return; }
   for (let i = 0; i < G.tankRects.length; i++) {
     const r = G.tankRects[i];
     if (lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h) { setTank(i); return; }
@@ -1095,34 +1145,37 @@ function drawTank(c, x, y, dir, pal, tread, scale, ang) {
 }
 
 function drawBrickCell(x, y) {
-  ctx.fillStyle = '#331913'; ctx.fillRect(x, y, 16, 16);
+  const b = THEMES[G.theme].brick;
+  ctx.fillStyle = b.bg; ctx.fillRect(x, y, 16, 16);
   const bands = [[0, 5, 0], [6, 4, 1], [11, 5, 0]];
   for (let i = 0; i < bands.length; i++) {
     const by = y + bands[i][0], bh = bands[i][1], odd = bands[i][2];
     const bricks = odd ? [[0, 4], [5, 6], [12, 4]] : [[1, 7], [9, 6]];
     for (let k = 0; k < bricks.length; k++) {
       const bx = x + bricks[k][0], bw = bricks[k][1];
-      ctx.fillStyle = '#b5492f'; ctx.fillRect(bx, by, bw, bh);
-      ctx.fillStyle = '#e2734f'; ctx.fillRect(bx, by, bw, 1);
-      ctx.fillStyle = '#7d2c1c'; ctx.fillRect(bx, by + bh - 1, bw, 1);
+      ctx.fillStyle = b.main; ctx.fillRect(bx, by, bw, bh);
+      ctx.fillStyle = b.light; ctx.fillRect(bx, by, bw, 1);
+      ctx.fillStyle = b.dark; ctx.fillRect(bx, by + bh - 1, bw, 1);
     }
   }
 }
 function drawSteelCell(x, y) {
-  ctx.fillStyle = '#5a6579'; ctx.fillRect(x, y, 16, 16);
-  ctx.fillStyle = '#97a3b6'; ctx.fillRect(x + 2, y + 2, 12, 12);
-  ctx.fillStyle = '#dbe4f2'; ctx.fillRect(x + 2, y + 2, 12, 2); ctx.fillRect(x + 2, y + 2, 2, 12);
-  ctx.fillStyle = '#3b4455'; ctx.fillRect(x + 2, y + 12, 12, 2); ctx.fillRect(x + 12, y + 2, 2, 12);
-  ctx.fillStyle = '#7c889c'; ctx.fillRect(x + 5, y + 5, 6, 6);
-  ctx.fillStyle = '#e6eef9'; ctx.fillRect(x + 7, y + 7, 2, 2);
+  const s = THEMES[G.theme].steel;
+  ctx.fillStyle = s.bg; ctx.fillRect(x, y, 16, 16);
+  ctx.fillStyle = s.face; ctx.fillRect(x + 2, y + 2, 12, 12);
+  ctx.fillStyle = s.light; ctx.fillRect(x + 2, y + 2, 12, 2); ctx.fillRect(x + 2, y + 2, 2, 12);
+  ctx.fillStyle = s.edge; ctx.fillRect(x + 2, y + 12, 12, 2); ctx.fillRect(x + 12, y + 2, 2, 12);
+  ctx.fillStyle = s.rivet; ctx.fillRect(x + 5, y + 5, 6, 6);
+  ctx.fillStyle = s.glint; ctx.fillRect(x + 7, y + 7, 2, 2);
 }
 function drawWaterCell(x, y, r, c) {
-  ctx.fillStyle = '#0f3357'; ctx.fillRect(x, y, 16, 16);
+  const w = THEMES[G.theme].water;
+  ctx.fillStyle = w.bg; ctx.fillRect(x, y, 16, 16);
   const o = Math.sin(G.time * 2.4 + c * 0.8 + r * 0.55);
-  ctx.fillStyle = 'rgba(96,196,255,0.6)';
+  ctx.fillStyle = w.w1;
   ctx.fillRect(x + 2, y + 4 + o * 1.6, 6, 1);
   ctx.fillRect(x + 9, y + 9 - o * 1.6, 5, 1);
-  ctx.fillStyle = 'rgba(170,230,255,0.35)';
+  ctx.fillStyle = w.w2;
   ctx.fillRect(x + 4, y + 12 + o, 6, 1);
 }
 
@@ -1172,19 +1225,20 @@ function drawBase() {
 //  绘制：战场
 // =====================================================================
 function drawFieldFrame() {
+  const th = THEMES[G.theme];
   rr(ctx, FX - 6, FY - 6, FW + 12, FH + 12, 8);
-  ctx.fillStyle = '#1a2940'; ctx.fill();
-  ctx.fillStyle = '#0e131e'; ctx.fillRect(FX, FY, FW, FH);
+  ctx.fillStyle = th.frame; ctx.fill();
+  ctx.fillStyle = th.fieldBg; ctx.fillRect(FX, FY, FW, FH);
   // 细网格
-  ctx.strokeStyle = 'rgba(120,150,200,0.055)'; ctx.lineWidth = 1;
+  ctx.strokeStyle = th.gridLine; ctx.lineWidth = 1;
   ctx.beginPath();
   for (let i = 1; i < GRID; i++) {
     ctx.moveTo(FX + i * BIG + 0.5, FY); ctx.lineTo(FX + i * BIG + 0.5, FY + FH);
     ctx.moveTo(FX, FY + i * BIG + 0.5); ctx.lineTo(FX + FW, FY + i * BIG + 0.5);
   }
   ctx.stroke();
-  // 四角青色装饰
-  ctx.fillStyle = '#49d6e6';
+  // 四角主题色装饰
+  ctx.fillStyle = th.corner;
   const L = 18;
   ctx.fillRect(FX - 6, FY - 6, L, 2.5); ctx.fillRect(FX - 6, FY - 6, 2.5, L);
   ctx.fillRect(FX + FW + 6 - L, FY - 6, L, 2.5); ctx.fillRect(FX + FW + 3.5, FY - 6, 2.5, L);
@@ -1541,7 +1595,7 @@ function drawSidebar() {
   const chipW = 89, gap = 6, cx0 = x0 + 10;
   for (let i = 0; i < TANKS.length; i++) {
     const col = i % 2, row = Math.floor(i / 2);
-    const cx = cx0 + col * (chipW + gap), cy = y0 + 242 + row * 32, chh = 29;
+    const cx = cx0 + col * (chipW + gap), cy = y0 + 242 + row * 30, chh = 28;
     G.tankRects.push({ x: cx, y: cy, w: chipW, h: chh });
     const sel = G.tank === i;
     rr(ctx, cx, cy, chipW, chh, 5);
@@ -1559,22 +1613,22 @@ function drawSidebar() {
     ctx.fillStyle = sel ? '#9fe8b5' : '#7c8ba5';
     ctx.fillText(TANKS[i].desc, cx + 28, cy + 16.5);
   }
-  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 310, HW - 24, 1);
+  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 306, HW - 24, 1);
 
   // 炮弹类型选择（2x2，可点击）
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7c8ba5';
-  ctx.fillText('炮弹  AMMO', x, y0 + 315);
+  ctx.fillText('炮弹  AMMO', x, y0 + 311);
   ctx.textAlign = 'right';
   ctx.font = '9px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#5f7391';
-  ctx.fillText('Q / E 或 1-4', x0 + HW - 12, y0 + 317);
+  ctx.fillText('Q / E 或 1-4', x0 + HW - 12, y0 + 313);
   ctx.textAlign = 'left';
   G.ammoRects = [];
   for (let i = 0; i < AMMO.length; i++) {
     const col = i % 2, row = Math.floor(i / 2);
-    const cx = cx0 + col * (chipW + gap), cy = y0 + 330 + row * 29, chh = 25;
+    const cx = cx0 + col * (chipW + gap), cy = y0 + 326 + row * 26, chh = 25;
     G.ammoRects.push({ x: cx, y: cy, w: chipW, h: chh });
     const sel = G.ammo === i;
     rr(ctx, cx, cy, chipW, chh, 5);
@@ -1598,16 +1652,46 @@ function drawSidebar() {
     ctx.textBaseline = 'top';
   }
 
+  // 地图样式选择（1x4，可点击）
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 382, HW - 24, 1);
+  ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.fillStyle = '#7c8ba5';
+  ctx.fillText('地图  MAP', x, y0 + 388);
+  ctx.textAlign = 'right';
+  ctx.font = '9px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.fillStyle = '#5f7391';
+  ctx.fillText('B / N 或点击', x0 + HW - 12, y0 + 390);
+  ctx.textAlign = 'left';
+  G.themeRects = [];
+  const thW = 43, thGap = 4;
+  for (let i = 0; i < THEMES.length; i++) {
+    const cx = cx0 + i * (thW + thGap), cy = y0 + 398, chh = 20;
+    G.themeRects.push({ x: cx, y: cy, w: thW, h: chh });
+    const sel = G.theme === i;
+    rr(ctx, cx, cy, thW, chh, 5);
+    ctx.fillStyle = sel ? 'rgba(80,225,130,0.16)' : 'rgba(255,255,255,0.03)';
+    ctx.fill();
+    ctx.strokeStyle = sel ? '#5fe08c' : '#26344c';
+    ctx.lineWidth = sel ? 1.6 : 1;
+    ctx.stroke();
+    // 配色样片：取砖墙主色
+    ctx.fillStyle = THEMES[i].brick.main;
+    ctx.fillRect(cx + 5, cy + 5, 10, 10);
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1;
+    ctx.strokeRect(cx + 5.5, cy + 5.5, 9, 9);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.font = (sel ? 'bold ' : '') + '10px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+    ctx.fillStyle = sel ? '#eaffe9' : '#b3c4dc';
+    ctx.fillText(THEMES[i].short, cx + 19, cy + 10);
+  }
+
   // 底部操作提示
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 390, HW - 24, 1);
   ctx.font = '10px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#8ea2bf';
-  ctx.fillText('WASD 移动 · 鼠标瞄准 · 左键前进', x, y0 + 396);
-  ctx.fillText('空格/右键 射击 · P 暂停 · R 重开', x, y0 + 409);
-  ctx.font = 'bold 10px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
-  ctx.fillStyle = '#8df7aa';
-  ctx.fillText('你 = 绿色系坦克（头顶「你」）', x, y0 + 422);
+  ctx.fillText('WASD 移动 · 鼠标瞄准 · 左键前进', x, y0 + 424);
+  ctx.fillText('空格/右键 射击 · P 暂停 · R 重开', x, y0 + 435);
 }
 
 // =====================================================================
@@ -1716,7 +1800,7 @@ function drawTitle() {
   drawTank(ctx, W / 2 - 14, ty - 32, DOWN, PAL.scout, 0, 2);
   drawTank(ctx, W / 2 + 70, ty - 32, DOWN, PAL.armored, 0, 2);
 
-  const bx = W / 2 - 196, by = 226, bw = 392, bh = 162;
+  const bx = W / 2 - 196, by = 226, bw = 392, bh = 148;
   rr(ctx, bx, by, bw, bh, 12);
   ctx.fillStyle = 'rgba(13,19,31,0.92)'; ctx.fill();
   ctx.strokeStyle = '#26364f'; ctx.lineWidth = 1.5; ctx.stroke();
@@ -1726,10 +1810,10 @@ function drawTitle() {
     ['按住左键', '朝准星方向自由前进'],
     ['W A S D / 方向键', '八方向走位（不碰鼠标也能玩）'],
     ['空格 / J / 鼠标右键', '朝准星方向开火'],
-    ['Z / X · Q / E', '切换坦克类型 / 切换炮弹类型'],
+    ['Z / X · Q / E · B / N', '切换坦克 / 炮弹 / 地图样式'],
     ['P / R / M', '暂停 / 重新开始 / 静音']
   ];
-  let ly = by + 17;
+  let ly = by + 15;
   for (let i = 0; i < lines.length; i++) {
     ctx.font = 'bold 12px Consolas, monospace';
     ctx.fillStyle = '#ffd75e';
@@ -1737,17 +1821,46 @@ function drawTitle() {
     ctx.font = '13px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
     ctx.fillStyle = '#c7d5ea';
     ctx.fillText(lines[i][1], bx + 168, ly);
-    ly += 24;
+    ly += 22;
+  }
+
+  // 地图样式选择（标题页 1x4  chips，可点击）
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 10px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.fillStyle = '#7c8ba5';
+  ctx.fillText('地图样式  MAP', W / 2, 382);
+  G.themeRects = [];
+  const tChipW = 84, tGap = 12, tChips = THEMES.length;
+  const tTotal = tChips * tChipW + (tChips - 1) * tGap;
+  const tX0 = W / 2 - tTotal / 2;
+  for (let i = 0; i < THEMES.length; i++) {
+    const cx = tX0 + i * (tChipW + tGap), cy = 392, chh = 24;
+    G.themeRects.push({ x: cx, y: cy, w: tChipW, h: chh });
+    const sel = G.theme === i;
+    rr(ctx, cx, cy, tChipW, chh, 5);
+    ctx.fillStyle = sel ? 'rgba(80,225,130,0.16)' : 'rgba(255,255,255,0.03)';
+    ctx.fill();
+    ctx.strokeStyle = sel ? '#5fe08c' : '#26344c';
+    ctx.lineWidth = sel ? 1.6 : 1;
+    ctx.stroke();
+    ctx.fillStyle = THEMES[i].brick.main;
+    ctx.fillRect(cx + 10, cy + 7, 10, 10);
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1;
+    ctx.strokeRect(cx + 10.5, cy + 7.5, 9, 9);
+    ctx.textAlign = 'left';
+    ctx.font = (sel ? 'bold ' : '') + '11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+    ctx.fillStyle = sel ? '#eaffe9' : '#b3c4dc';
+    ctx.fillText(THEMES[i].name, cx + 27, cy + 12.5);
   }
   ctx.textAlign = 'center';
   ctx.font = '12px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#8aa0be';
-  ctx.fillText('守住底部金色基地 · 360° 自由转向 · 4 种坦克 · 4 种炮弹 · 共 5 关', W / 2, 403);
+  ctx.fillText('守住底部金色基地 · 360° 自由转向 · 4 种坦克 · 4 种炮弹 · 4 种地图 · 共 5 关', W / 2, 426);
 
   const a = 0.55 + 0.45 * Math.sin(G.time * 4);
   ctx.font = 'bold 17px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = 'rgba(140,255,175,' + a + ')';
-  ctx.fillText('按 空格 / 回车 或 点击屏幕  开始游戏', W / 2, 431);
+  ctx.fillText('按 空格 / 回车 或 点击屏幕  开始游戏', W / 2, 447);
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
 }
 
@@ -1792,6 +1905,7 @@ function render() {
 function runSelfTest() {
   G.muted = true;
   G.ammo = 0; G.volleySeq = 0; G.tank = 0;
+  G.theme = 0; G.themeRects = [];
   G.mouse.active = false; G.mouse.down = false; G.mouse.fire = false;
   keys['Space'] = false; keys['KeyJ'] = false; heldDirs.length = 0;
   const out = [];
@@ -2111,6 +2225,62 @@ function runSelfTest() {
   check(fireOk && spread28, '炮弹沿任意角度发射，散弹垂直于炮管方向排开');
   G.ammo = 0; G.power = 1;
 
+  // 29 地图样式：主题表完整、名称唯一、配色字段齐全
+  let themeOk = THEMES.length === 4;
+  const seenNames = {};
+  for (let i = 0; i < THEMES.length; i++) {
+    const t = THEMES[i];
+    if (!t.name || !t.short || seenNames[t.name]) themeOk = false;
+    seenNames[t.name] = true;
+    if (typeof t.fieldBg !== 'string' || typeof t.frame !== 'string') themeOk = false;
+    ['brick', 'steel'].forEach(function (k) {
+      const p = t[k];
+      if (!p || typeof p.bg !== 'string' || typeof p.light !== 'string') themeOk = false;
+    });
+    const w = t.water;
+    if (!w || typeof w.bg !== 'string' || typeof w.w1 !== 'string' || typeof w.w2 !== 'string') themeOk = false;
+  }
+  check(themeOk, '4 套地图主题配色完整、名称唯一');
+
+  // 30 主题循环切换与越界回绕
+  setTheme(0); cycleTheme(-1);
+  const wrapPrev = G.theme === THEMES.length - 1;
+  setTheme(1); cycleTheme(1);
+  const fwdOk = G.theme === 2;
+  setTheme(99);
+  const bigOk = G.theme === (99 % THEMES.length);
+  setTheme(-3);
+  const negOk = G.theme === (((-3 % THEMES.length) + THEMES.length) % THEMES.length);
+  check(wrapPrev && fwdOk && bigOk && negOk, 'B/N 循环切换地图样式，越界下标自动回绕');
+
+  // 31 切换地图样式只改配色，不破坏地形布局
+  newGame(); loadLevel(1); G.state = 'playing';
+  function tileCounts() {
+    const c = [0, 0, 0, 0, 0];
+    for (let i = 0; i < G.grid.length; i++) c[G.grid[i]]++;
+    return c;
+  }
+  const before = tileCounts();
+  let gridKeep = true;
+  for (let i = 0; i < THEMES.length; i++) {
+    setTheme(i);
+    const after = tileCounts();
+    for (let k = 0; k < 5; k++) if (after[k] !== before[k]) gridKeep = false;
+  }
+  check(gridKeep, '切换地图样式后砖块/钢墙/水面/基地布局保持不变');
+
+  // 32 各主题下战场均可正常渲染，并生成对应的面板点击热区
+  let renderOk = true;
+  try {
+    for (let i = 0; i < THEMES.length; i++) {
+      setTheme(i);
+      render();
+      if (!G.themeRects || G.themeRects.length !== THEMES.length) renderOk = false;
+    }
+  } catch (e) { renderOk = false; }
+  setTheme(0);
+  check(renderOk, '4 套主题下战场均可正常渲染，侧栏主题热区生成');
+
   const passed = out.filter(function (s) { return s.indexOf('[PASS]') === 0; }).length;
   const failed = out.length - passed;
   return { text: out.join('\n') + '\n\nSelf-test: ' + passed + ' passed, ' + failed + ' failed.', failed: failed, passed: passed };
@@ -2144,6 +2314,8 @@ if (params.has('selftest')) {
     newGame();
     if (params.has('ammo')) G.ammo = clamp(parseInt(params.get('ammo'), 10) || 0, 0, AMMO.length - 1);
     if (params.has('tank')) { G.tank = clamp(parseInt(params.get('tank'), 10) || 0, 0, TANKS.length - 1); loadLevel(G.level); }
+    if (params.has('theme')) G.theme = clamp(parseInt(params.get('theme'), 10) || 0, 0, THEMES.length - 1);
+    if (params.has('level')) loadLevel(clamp(parseInt(params.get('level'), 10) || 1, 1, MAX_LEVEL));
     const secs = parseFloat(params.get('t') || '4');
     for (let i = 0; i < Math.floor(secs * 60); i++) {
       demoDrive();
