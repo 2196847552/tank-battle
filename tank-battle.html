@@ -30,7 +30,7 @@
 <body>
 <div id="wrap">
   <canvas id="game" width="1224" height="880"></canvas>
-  <div id="tip">WASD / 方向键 移动 · 空格 射击 · P 暂停 · R 重开 · M 静音</div>
+  <div id="tip">WASD / 方向键 移动 · 空格 射击 · Q/E 切换炮弹 · P 暂停 · R 重开 · M 静音</div>
 </div>
 <pre id="testout"></pre>
 <script>
@@ -139,11 +139,21 @@ const PAL = {
   bonus: { hull: '#ffe27a', hullLight: '#ffffff', hullDark: '#c08a1a', turret: '#fff1a6', barrel: '#ffffff', muzzle: '#ffffff', track: '#c9b77a', trackDark: '#7a6a3a' }
 };
 
+// 炮弹类型（Q/E 或数字键 1-4、或点击右侧面板切换）
+// blast>0 为高爆：命中后以落点为圆心半径 blast 范围爆炸；pierce 为穿甲：可击穿钢墙并贯穿敌军；triple 为散弹：一次三发平行弹
+const AMMO = [
+  { name: '普通弹', color: '#ffdf70', core: '#fff8e0', speed: 370, reload: 0.27, maxShots: 1, extraAtP2: true, steel: false, pierce: false, blast: 0, radius: 3.8, triple: false },
+  { name: '穿甲弹', color: '#63e6ff', core: '#f0feff', speed: 470, reload: 0.40, maxShots: 1, extraAtP2: false, steel: true, pierce: true, blast: 0, radius: 3.2, triple: false },
+  { name: '散弹', color: '#ff9a4d', core: '#fff0d0', speed: 340, reload: 0.46, maxShots: 1, extraAtP2: true, steel: false, pierce: false, blast: 0, radius: 3.4, triple: true },
+  { name: '高爆弹', color: '#ff6a4a', core: '#fff3d6', speed: 300, reload: 0.56, maxShots: 1, extraAtP2: false, steel: false, pierce: false, blast: 26, radius: 5.4, triple: false }
+];
+
 // =====================================================================
 //  全局状态
 // =====================================================================
 const G = {
   state: 'title', level: 1, score: 0, lives: 3, power: 1, kills: 0, muted: false,
+  ammo: 0, volleySeq: 0, ammoRects: [],
   grid: null, baseAlive: true, reason: '',
   player: null, bullets: [], enemies: [], effects: [], powerups: [],
   remaining: 0, stageTotal: 0, spawnTimer: 0, spawnIdx: 0, spawnCount: 0, nextId: 1,
@@ -222,6 +232,14 @@ function sfx(name) {
       g.gain.setValueAtTime(0.055, t);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
       o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + 0.07);
+    } else if (name === 'select') {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(720, t);
+      o.frequency.exponentialRampToValueAtTime(1080, t + 0.05);
+      g.gain.setValueAtTime(0.05, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + 0.09);
     } else if (name === 'power' || name === 'clear') {
       const notes = name === 'power' ? [660, 880, 1100] : [523, 659, 784, 1047];
       notes.forEach(function (freq, i) {
@@ -380,18 +398,42 @@ function updateEffects(dt) {
 // =====================================================================
 //  玩家
 // =====================================================================
+function setAmmo(i) {
+  i = ((i % AMMO.length) + AMMO.length) % AMMO.length;
+  if (i !== G.ammo) { G.ammo = i; sfx('select'); }
+}
+function cycleAmmo(d) { setAmmo(G.ammo + d); }
 function firePlayer() {
   const p = G.player;
   if (!p || !p.alive) return;
-  const maxB = G.power >= 2 ? 2 : 1;
+  const def = AMMO[G.ammo];
+  const maxShots = def.maxShots + ((def.extraAtP2 && G.power >= 2) ? 1 : 0);
+  const volleys = {};
   let cnt = 0;
-  for (let i = 0; i < G.bullets.length; i++) if (G.bullets[i].alive && G.bullets[i].isPlayer) cnt++;
-  if (cnt >= maxB) return;
+  for (let i = 0; i < G.bullets.length; i++) {
+    const b = G.bullets[i];
+    if (!b.alive || !b.isPlayer) continue;
+    const key = b.volley === undefined ? -1 : b.volley;
+    if (!volleys[key]) { volleys[key] = true; cnt++; }
+  }
+  if (cnt >= maxShots) return;
+  const seq = ++G.volleySeq;
   const cx = p.x + 16 + DX[p.dir] * 20;
   const cy = p.y + 16 + DY[p.dir] * 20;
-  G.bullets.push({ x: cx, y: cy, dir: p.dir, isPlayer: true, speed: 370, alive: true, power: G.power });
-  G.effects.push({ type: 'muzzle', x: cx, y: cy, t: 0, life: 0.08 });
-  p.fireCd = G.power >= 3 ? 0.17 : G.power === 2 ? 0.22 : 0.27;
+  const offsets = def.triple ? [-9, 0, 9] : [0];
+  const perpX = -DY[p.dir], perpY = DX[p.dir];
+  for (let i = 0; i < offsets.length; i++) {
+    const ox = cx + perpX * offsets[i], oy = cy + perpY * offsets[i];
+    G.bullets.push({
+      x: ox, y: oy, dir: p.dir, isPlayer: true, speed: def.speed, alive: true,
+      power: G.power, ammo: G.ammo, volley: seq, hitIds: []
+    });
+    G.effects.push({ type: 'muzzle', x: ox, y: oy, t: 0, life: 0.08 });
+  }
+  let rl = def.reload;
+  if (G.ammo === 0) rl = G.power >= 3 ? 0.17 : G.power === 2 ? 0.22 : 0.27;
+  else if (G.power >= 3) rl *= 0.85;
+  p.fireCd = rl;
   sfx('shoot');
 }
 function updatePlayer(dt) {
@@ -600,7 +642,41 @@ function updatePowerups(dt) {
 // =====================================================================
 //  子弹
 // =====================================================================
+function damageEnemy(e, x, y) {
+  e.hp -= 1;
+  if (e.hp <= 0) { killEnemy(e); return; }
+  G.score += 50;
+  addSpark(x, y);
+  addPopup(e.x + 16, e.y - 4, '+50', '#ffd75e');
+  sfx('clink');
+}
+function explodeHE(b, def) {
+  const R = def.blast;
+  addExplosion(b.x, b.y, true);
+  G.shake = Math.max(G.shake, 7);
+  sfx('boom');
+  const c0 = Math.max(0, Math.floor((b.x - R) / CELL)), c1 = Math.min(CG - 1, Math.floor((b.x + R) / CELL));
+  const r0 = Math.max(0, Math.floor((b.y - R) / CELL)), r1 = Math.min(CG - 1, Math.floor((b.y + R) / CELL));
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    const idx = r * CG + c;
+    const t = G.grid[idx];
+    if (t !== BRICK && t !== STEEL) continue;
+    const dx = c * CELL + 8 - b.x, dy = r * CELL + 8 - b.y;
+    if (dx * dx + dy * dy > R * R) continue;
+    if (t === STEEL && !(b.power >= 3)) continue;
+    G.grid[idx] = EMPTY;
+    addBrickDust(c * CELL + 8, r * CELL + 8);
+  }
+  for (let i = 0; i < G.enemies.length; i++) {
+    const e = G.enemies[i];
+    if (!e.alive || e.spawning) continue;
+    const nx = clamp(b.x, e.x, e.x + BIG), ny = clamp(b.y, e.y, e.y + BIG);
+    const dx = nx - b.x, dy = ny - b.y;
+    if (dx * dx + dy * dy <= R * R) damageEnemy(e, b.x, b.y);
+  }
+}
 function checkBullet(b) {
+  const def = AMMO[b.ammo || 0];
   if (b.x < -6 || b.x > FW + 6 || b.y < -6 || b.y > FH + 6) { b.alive = false; return; }
   const c0 = Math.floor((b.x - 3) / CELL), c1 = Math.floor((b.x + 3) / CELL);
   const r0 = Math.floor((b.y - 3) / CELL), r1 = Math.floor((b.y + 3) / CELL);
@@ -610,18 +686,20 @@ function checkBullet(b) {
     const t = G.grid[idx];
     if (t === EMPTY || t === WATER) continue;
     if (t === BRICK) {
+      if (b.isPlayer && def.blast) { explodeHE(b, def); b.alive = false; return; }
       G.grid[idx] = EMPTY;
       addBrickDust(c * CELL + 8, r * CELL + 8);
       b.alive = false; sfx('tick');
       return;
     }
     if (t === STEEL) {
-      if (b.isPlayer && b.power >= 3) {
+      if (b.isPlayer && (b.power >= 3 || def.steel)) {
         G.grid[idx] = EMPTY;
         addBrickDust(c * CELL + 8, r * CELL + 8);
         b.alive = false; sfx('tick');
         return;
       }
+      if (b.isPlayer && def.blast) { explodeHE(b, def); b.alive = false; return; }
       addSpark(b.x, b.y); b.alive = false; sfx('clink');
       return;
     }
@@ -632,15 +710,16 @@ function checkBullet(b) {
       const e = G.enemies[i];
       if (!e.alive || e.spawning) continue;
       if (insideRect(b.x, b.y, e.x, e.y, BIG)) {
-        b.alive = false;
-        e.hp -= 1;
-        if (e.hp <= 0) killEnemy(e);
-        else {
-          G.score += 50;
-          addSpark(b.x, b.y);
-          addPopup(e.x + 16, e.y - 4, '+50', '#ffd75e');
-          sfx('clink');
+        if (def.pierce) {
+          if (!b.hitIds) b.hitIds = [];
+          if (b.hitIds.indexOf(e.id) >= 0) continue;
+          b.hitIds.push(e.id);
+          damageEnemy(e, b.x, b.y);
+          return;
         }
+        b.alive = false;
+        if (def.blast) { explodeHE(b, def); return; }
+        damageEnemy(e, b.x, b.y);
         return;
       }
     }
@@ -757,6 +836,11 @@ window.addEventListener('keydown', function (e) {
   if (d !== undefined) pushDir(d);
   if (e.code === 'KeyP') togglePause();
   if (e.code === 'KeyM') G.muted = !G.muted;
+  if (e.code === 'KeyQ') cycleAmmo(-1);
+  if (e.code === 'KeyE') cycleAmmo(1);
+  if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4') {
+    setAmmo(parseInt(e.code.slice(5), 10) - 1);
+  }
   if (e.code === 'KeyR') { if (G.state !== 'title') newGame(); }
   if (e.code === 'Space' || e.code === 'Enter') {
     if (G.state === 'title' || G.state === 'gameover' || G.state === 'victory') newGame();
@@ -773,9 +857,16 @@ window.addEventListener('keyup', function (e) {
 window.addEventListener('blur', function () {
   if (G.state === 'playing') G.state = 'paused';
 });
-canvas.addEventListener('click', function () {
-  if (G.state === 'title' || G.state === 'gameover' || G.state === 'victory') newGame();
-  else if (G.state === 'paused') G.state = 'playing';
+canvas.addEventListener('click', function (e) {
+  if (G.state === 'title' || G.state === 'gameover' || G.state === 'victory') { newGame(); return; }
+  const rect = canvas.getBoundingClientRect();
+  const lx = (e.clientX - rect.left) * (W / rect.width);
+  const ly = (e.clientY - rect.top) * (H / rect.height);
+  for (let i = 0; i < G.ammoRects.length; i++) {
+    const r = G.ammoRects[i];
+    if (lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h) { setAmmo(i); return; }
+  }
+  if (G.state === 'paused') G.state = 'playing';
 });
 
 // =====================================================================
@@ -1055,14 +1146,46 @@ function drawBullets() {
   for (let i = 0; i < G.bullets.length; i++) {
     const b = G.bullets[i];
     if (!b.alive) continue;
+    const idx = b.ammo || 0;
+    const def = AMMO[idx];
     const bx = FX + b.x, by = FY + b.y;
     ctx.save();
+    if (b.isPlayer && idx === 1) {
+      // 穿甲弹：细长光梭 + 拖尾
+      ctx.shadowBlur = 9; ctx.shadowColor = 'rgba(90,225,255,0.95)';
+      ctx.strokeStyle = '#63e6ff'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bx - DX[b.dir] * 9, by - DY[b.dir] * 9);
+      ctx.lineTo(bx + DX[b.dir] * 3, by + DY[b.dir] * 3);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#f0feff';
+      ctx.beginPath(); ctx.arc(bx, by, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.restore(); continue;
+    }
+    if (b.isPlayer && idx === 3) {
+      // 高爆弹：大光球 + 呼吸光环
+      const pulse = 0.5 + 0.5 * Math.sin(G.time * 22);
+      ctx.shadowBlur = 14; ctx.shadowColor = 'rgba(255,110,60,0.95)';
+      ctx.fillStyle = '#ff6a4a';
+      ctx.beginPath(); ctx.arc(bx, by, 5.4, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,190,110,' + (0.45 + 0.35 * pulse) + ')';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(bx, by, 8 + pulse * 1.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#fff3d6';
+      ctx.beginPath(); ctx.arc(bx - 1.2, by - 1.2, 2, 0, Math.PI * 2); ctx.fill();
+      ctx.restore(); continue;
+    }
+    // 普通弹 / 散弹 / 敌方炮弹
     ctx.shadowBlur = 9;
-    ctx.shadowColor = b.isPlayer ? 'rgba(255,225,110,0.95)' : 'rgba(255,110,80,0.95)';
-    ctx.fillStyle = b.isPlayer ? '#ffdf70' : '#ff7259';
-    ctx.beginPath(); ctx.arc(bx, by, 3.8, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = b.isPlayer
+      ? (idx === 2 ? 'rgba(255,150,70,0.95)' : 'rgba(255,225,110,0.95)')
+      : 'rgba(255,110,80,0.95)';
+    ctx.fillStyle = b.isPlayer ? def.color : '#ff7259';
+    ctx.beginPath(); ctx.arc(bx, by, def.radius || 3.8, 0, Math.PI * 2); ctx.fill();
     ctx.shadowBlur = 0;
-    ctx.fillStyle = '#fff8e0';
+    ctx.fillStyle = b.isPlayer ? def.core : '#fff8e0';
     ctx.beginPath(); ctx.arc(bx, by, 1.7, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   }
@@ -1108,6 +1231,33 @@ function drawEffects() {
 // =====================================================================
 //  绘制：侧边栏
 // =====================================================================
+function drawAmmoIcon(cx, cy, idx) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (idx === 0) {
+    ctx.fillStyle = '#ffdf70'; ctx.beginPath(); ctx.arc(0, 0, 3.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff8e0'; ctx.beginPath(); ctx.arc(-0.6, -0.6, 1.2, 0, Math.PI * 2); ctx.fill();
+  } else if (idx === 1) {
+    ctx.fillStyle = '#63e6ff';
+    ctx.beginPath();
+    ctx.moveTo(5, 0); ctx.lineTo(-1, -3); ctx.lineTo(-4, -1.4);
+    ctx.lineTo(-4, 1.4); ctx.lineTo(-1, 3); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#f0feff'; ctx.fillRect(0, -0.8, 4, 1.6);
+  } else if (idx === 2) {
+    ctx.strokeStyle = '#ff9a4d'; ctx.lineWidth = 1.7; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-4, -4); ctx.lineTo(3, -5);
+    ctx.moveTo(-4, 0); ctx.lineTo(5, 0);
+    ctx.moveTo(-4, 4); ctx.lineTo(3, 5);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = '#ff6a4a'; ctx.beginPath(); ctx.arc(0, 0, 4.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff3d6'; ctx.beginPath(); ctx.arc(-1.2, -1.2, 1.4, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,180,110,0.85)'; ctx.lineWidth = 1.1;
+    ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
 function drawSidebar() {
   const x0 = HX, y0 = HY;
   rr(ctx, x0, y0, HW, HH, 10);
@@ -1116,48 +1266,50 @@ function drawSidebar() {
   const x = x0 + 12;
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
 
+  // 标题
   ctx.font = '900 22px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7be38f';
-  ctx.fillText('坦克大战', x, y0 + 12);
+  ctx.fillText('坦克大战', x, y0 + 8);
   ctx.font = 'bold 9px Consolas, monospace';
   ctx.fillStyle = '#5f7391';
-  ctx.fillText('T A N K   B A T T L E', x, y0 + 42);
+  ctx.fillText('T A N K   B A T T L E', x, y0 + 37);
   if (G.muted) {
     ctx.font = 'bold 9px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
     ctx.fillStyle = '#ff9d7a';
-    ctx.fillText('静音中', x + HW - 52, y0 + 22);
+    ctx.fillText('静音中', x0 + HW - 50, y0 + 16);
   }
-  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 60, HW - 24, 1);
+  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 50, HW - 24, 1);
 
-  // 关卡
-  ctx.font = 'bold 11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  // 关卡（单行：左标签，右数值）
+  ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7c8ba5';
-  ctx.fillText('关卡  STAGE', x, y0 + 68);
-  ctx.font = 'bold 20px Consolas, monospace';
+  ctx.fillText('关卡  STAGE', x, y0 + 59);
+  ctx.textAlign = 'right';
+  ctx.font = 'bold 17px Consolas, monospace';
   ctx.fillStyle = '#f0f5fc';
-  ctx.fillText(String(G.level), x, y0 + 82);
-  const lw = ctx.measureText(String(G.level)).width;
-  ctx.font = 'bold 12px Consolas, monospace';
+  ctx.fillText(String(G.level), x0 + HW - 46, y0 + 55);
+  ctx.font = 'bold 11px Consolas, monospace';
   ctx.fillStyle = '#7c8ba5';
-  ctx.fillText('/ ' + MAX_LEVEL, x + lw + 8, y0 + 89);
+  ctx.fillText('/ ' + MAX_LEVEL, x0 + HW - 12, y0 + 60);
+  ctx.textAlign = 'left';
 
   // 得分
-  ctx.font = 'bold 11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7c8ba5';
-  ctx.fillText('得分  SCORE', x, y0 + 112);
+  ctx.fillText('得分  SCORE', x, y0 + 80);
   ctx.font = 'bold 24px Consolas, monospace';
   ctx.fillStyle = '#ffd75e';
   let sc = String(G.score);
   while (sc.length < 6) sc = '0' + sc;
-  ctx.fillText(sc, x, y0 + 126);
+  ctx.fillText(sc, x, y0 + 91);
 
   // 生命
-  ctx.font = 'bold 11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7c8ba5';
-  ctx.fillText('生命  LIVES', x, y0 + 158);
+  ctx.fillText('生命  LIVES', x, y0 + 126);
   const slotCount = Math.max(3, G.lives);
   for (let i = 0; i < slotCount; i++) {
-    const px = x + i * 18, py = y0 + 173;
+    const px = x + i * 18, py = y0 + 137;
     if (i < G.lives) drawTank(ctx, px, py, UP, PAL.player, 0, 16 / 32);
     else {
       rr(ctx, px + 2, py + 2, 12, 12, 3);
@@ -1167,40 +1319,66 @@ function drawSidebar() {
   }
 
   // 敌军剩余
-  ctx.font = 'bold 11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7c8ba5';
-  ctx.fillText('敌军  ENEMIES', x, y0 + 196);
+  ctx.fillText('敌军  ENEMIES', x, y0 + 160);
   for (let i = 0; i < G.stageTotal; i++) {
-    const col = i % 6, row = Math.floor(i / 6);
-    const px = x + col * 17, py = y0 + 211 + row * 16;
+    const col = i % 7, row = Math.floor(i / 7);
+    const px = x + col * 16, py = y0 + 171 + row * 15;
     if (i < G.remaining) drawTank(ctx, px, py, DOWN, PAL.scout, 0, 13 / 32);
-    else {
-      ctx.fillStyle = '#1e2737';
-      ctx.fillRect(px + 3, py + 4, 8, 8);
-    }
+    else { ctx.fillStyle = '#1e2737'; ctx.fillRect(px + 3, py + 4, 8, 8); }
   }
-  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 280, HW - 24, 1);
+  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 236, HW - 24, 1);
 
-  // 操作说明
-  ctx.font = 'bold 11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  // 炮弹类型选择（可点击）
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7c8ba5';
-  ctx.fillText('操作  CONTROLS', x, y0 + 290);
-  ctx.font = '11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
-  ctx.fillStyle = '#b3c4dc';
-  ctx.fillText('WASD / 方向键  移动', x, y0 + 308);
-  ctx.fillText('空格 / J        发射', x, y0 + 325);
-  ctx.fillText('P 暂停  R 重开  M 静音', x, y0 + 342);
+  ctx.fillText('炮弹  AMMO', x, y0 + 243);
+  ctx.textAlign = 'right';
+  ctx.font = '9px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.fillStyle = '#5f7391';
+  ctx.fillText('Q / E 或 1-4', x0 + HW - 12, y0 + 245);
+  ctx.textAlign = 'left';
+  G.ammoRects = [];
+  for (let i = 0; i < AMMO.length; i++) {
+    const cy = y0 + 259 + i * 24;
+    const rx = x0 + 10, rw = HW - 20, rh = 21;
+    G.ammoRects.push({ x: rx, y: cy, w: rw, h: rh });
+    const sel = G.ammo === i;
+    rr(ctx, rx, cy, rw, rh, 5);
+    ctx.fillStyle = sel ? 'rgba(80,225,130,0.16)' : 'rgba(255,255,255,0.03)';
+    ctx.fill();
+    ctx.strokeStyle = sel ? '#5fe08c' : '#26344c';
+    ctx.lineWidth = sel ? 1.6 : 1;
+    ctx.stroke();
+    rr(ctx, rx + 5, cy + 4.5, 12, 12, 3);
+    ctx.fillStyle = sel ? '#5fe08c' : '#2a3850';
+    ctx.fill();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = 'bold 9px Consolas, monospace';
+    ctx.fillStyle = sel ? '#06210f' : '#9fb2cc';
+    ctx.fillText(String(i + 1), rx + 11, cy + 11);
+    drawAmmoIcon(rx + 28, cy + 10.5, i);
+    ctx.textAlign = 'left';
+    ctx.font = (sel ? 'bold ' : '') + '11.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+    ctx.fillStyle = sel ? '#eaffe9' : '#b3c4dc';
+    ctx.fillText(AMMO[i].name, rx + 40, cy + 11.5);
+    ctx.textBaseline = 'top';
+  }
 
-  // 提示框：突出「你」
-  rr(ctx, x - 4, y0 + 362, HW - 16, 46, 7);
-  ctx.fillStyle = 'rgba(70,225,120,0.10)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(80,235,130,0.45)'; ctx.lineWidth = 1.2; ctx.stroke();
-  ctx.font = 'bold 12px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
-  ctx.fillStyle = '#8df7aa';
-  ctx.fillText('你 = 绿色坦克', x + 4, y0 + 368);
+  // 操作 & 提示
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   ctx.font = '10px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
-  ctx.fillStyle = '#a7bad4';
-  ctx.fillText('头顶有「你」标记和光圈', x + 4, y0 + 384);
+  ctx.fillStyle = '#8ea2bf';
+  ctx.fillText('WASD 移动 · 空格 射击', x, y0 + 359);
+  ctx.fillText('P 暂停 · R 重开 · M 静音', x, y0 + 373);
+  ctx.font = 'bold 11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.fillStyle = '#8df7aa';
+  ctx.fillText('你 = 绿色坦克', x, y0 + 389);
+  ctx.font = '9.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.fillStyle = '#93a7c4';
+  ctx.fillText('头顶有「你」标记和光圈', x, y0 + 403);
 }
 
 // =====================================================================
@@ -1309,7 +1487,7 @@ function drawTitle() {
   drawTank(ctx, W / 2 - 14, ty - 32, DOWN, PAL.scout, 0, 2);
   drawTank(ctx, W / 2 + 70, ty - 32, DOWN, PAL.armored, 0, 2);
 
-  const bx = W / 2 - 196, by = 288, bw = 392, bh = 96;
+  const bx = W / 2 - 196, by = 274, bw = 392, bh = 114;
   rr(ctx, bx, by, bw, bh, 12);
   ctx.fillStyle = 'rgba(13,19,31,0.92)'; ctx.fill();
   ctx.strokeStyle = '#26364f'; ctx.lineWidth = 1.5; ctx.stroke();
@@ -1317,9 +1495,10 @@ function drawTitle() {
   const lines = [
     ['W A S D / 方向键', '移动你的绿色坦克'],
     ['空格 / J', '发射炮弹'],
+    ['Q / E / 1-4', '切换炮弹类型（或点右侧面板）'],
     ['P / R / M', '暂停 / 重新开始 / 静音']
   ];
-  let ly = by + 20;
+  let ly = by + 17;
   for (let i = 0; i < lines.length; i++) {
     ctx.font = 'bold 12px Consolas, monospace';
     ctx.fillStyle = '#ffd75e';
@@ -1327,12 +1506,12 @@ function drawTitle() {
     ctx.font = '13px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
     ctx.fillStyle = '#c7d5ea';
     ctx.fillText(lines[i][1], bx + 168, ly);
-    ly += 28;
+    ly += 26;
   }
   ctx.textAlign = 'center';
   ctx.font = '12px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#8aa0be';
-  ctx.fillText('守住底部金色基地 · 消灭全部敌军 · 共 5 关 · 拾取道具可强化', W / 2, 400);
+  ctx.fillText('守住底部金色基地 · 消灭全部敌军 · 共 5 关 · 4 种炮弹', W / 2, 400);
 
   const a = 0.55 + 0.45 * Math.sin(G.time * 4);
   ctx.font = 'bold 17px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
@@ -1379,6 +1558,7 @@ function render() {
 // =====================================================================
 function runSelfTest() {
   G.muted = true;
+  G.ammo = 0; G.volleySeq = 0;
   const out = [];
   const check = function (ok, name) { out.push((ok ? '[PASS] ' : '[FAIL] ') + name); };
 
@@ -1498,7 +1678,7 @@ function runSelfTest() {
 
   // 13 火力上限
   newGame(); G.state = 'playing'; G.grid.fill(EMPTY); G.enemies = []; G.bullets = []; G.remaining = 1; G.spawnTimer = 99999;
-  G.power = 1; G.player.fireCd = 0;
+  G.ammo = 0; G.power = 1; G.player.fireCd = 0;
   firePlayer(); G.player.fireCd = 0; firePlayer();
   let pb = G.bullets.filter(function (b) { return b.isPlayer; }).length;
   check(pb === 1, '一级火力同时只能存在 1 发炮弹');
@@ -1538,6 +1718,59 @@ function runSelfTest() {
   heldDirs.length = 0;
   check(p.y === 10 * BIG, '坦克无法进入水面');
 
+  // 18 穿甲弹：一级火力即可击穿钢墙
+  G.grid.fill(EMPTY); setBig(4, 9, STEEL); G.enemies = []; G.bullets = [];
+  G.bullets = [{ x: 144, y: 312, dir: UP, isPlayer: true, speed: 470, alive: true, power: 1, ammo: 1, hitIds: [] }];
+  updateBullets(1 / 30);
+  check((G.grid[19 * CG + 8] === EMPTY || G.grid[19 * CG + 9] === EMPTY) && !G.bullets[0].alive, '穿甲弹一级火力即可击穿钢墙');
+
+  // 19 穿甲弹：贯穿多辆敌军
+  G.grid.fill(EMPTY); G.score = 0; G.kills = 0;
+  G.enemies = [
+    { id: 11, x: 128, y: 288, dir: DOWN, speed: 60, hp: 1, maxHp: 1, type: 0, spawning: false, spawnT: 0, fireCd: 9, thinkCd: 9, tread: 0, bonus: false, alive: true },
+    { id: 12, x: 128, y: 224, dir: DOWN, speed: 60, hp: 1, maxHp: 1, type: 0, spawning: false, spawnT: 0, fireCd: 9, thinkCd: 9, tread: 0, bonus: false, alive: true }
+  ];
+  G.bullets = [{ x: 144, y: 340, dir: UP, isPlayer: true, speed: 470, alive: true, power: 1, ammo: 1, hitIds: [] }];
+  for (let i = 0; i < 20; i++) updateBullets(1 / 30);
+  check(!G.enemies[0].alive && !G.enemies[1].alive && G.kills === 2, '穿甲弹可贯穿多辆敌军');
+
+  // 20 高爆弹：范围炸毁整块砖墙
+  G.grid.fill(EMPTY); G.enemies = []; G.bullets = [];
+  setBig(4, 9, BRICK);
+  G.bullets = [{ x: 144, y: 312, dir: UP, isPlayer: true, speed: 300, alive: true, power: 1, ammo: 3, hitIds: [] }];
+  updateBullets(1 / 30);
+  check(G.grid[18 * CG + 8] === EMPTY && G.grid[18 * CG + 9] === EMPTY && G.grid[19 * CG + 8] === EMPTY && G.grid[19 * CG + 9] === EMPTY && !G.bullets[0].alive, '高爆弹可范围炸毁整块砖墙');
+
+  // 21 高爆弹：爆炸波及相邻敌军
+  G.grid.fill(EMPTY); G.score = 0; G.kills = 0;
+  G.enemies = [
+    { id: 21, x: 128, y: 288, dir: DOWN, speed: 60, hp: 1, maxHp: 1, type: 0, spawning: false, spawnT: 0, fireCd: 9, thinkCd: 9, tread: 0, bonus: false, alive: true },
+    { id: 22, x: 96, y: 288, dir: DOWN, speed: 60, hp: 1, maxHp: 1, type: 0, spawning: false, spawnT: 0, fireCd: 9, thinkCd: 9, tread: 0, bonus: false, alive: true }
+  ];
+  G.bullets = [{ x: 144, y: 340, dir: UP, isPlayer: true, speed: 300, alive: true, power: 1, ammo: 3, hitIds: [] }];
+  for (let i = 0; i < 10; i++) updateBullets(1 / 30);
+  check(!G.enemies[0].alive && !G.enemies[1].alive && G.kills === 2, '高爆弹爆炸可波及相邻敌军');
+
+  // 22 散弹：一次三发平行弹
+  newGame(); G.state = 'playing'; G.grid.fill(EMPTY); G.enemies = []; G.bullets = []; G.remaining = 1; G.spawnTimer = 99999;
+  G.ammo = 2; G.power = 1; G.player.fireCd = 0;
+  firePlayer();
+  const spb = G.bullets.filter(function (b) { return b.isPlayer; });
+  const xs = {};
+  spb.forEach(function (b) { xs[Math.round(b.x)] = true; });
+  check(spb.length === 3 && Object.keys(xs).length === 3, '散弹一次发射 3 发不同位置的炮弹');
+  G.player.fireCd = 0;
+  firePlayer();
+  check(G.bullets.filter(function (b) { return b.isPlayer; }).length === 3, '散弹齐射未消失前不能再次开火');
+
+  // 23 炮弹类型切换
+  G.ammo = 0;
+  cycleAmmo(-1);
+  const wrapped = G.ammo === 3;
+  setAmmo(1);
+  check(wrapped && G.ammo === 1, 'Q/E 循环切换与数字键选择炮弹类型');
+  G.ammo = 0;
+
   const passed = out.filter(function (s) { return s.indexOf('[PASS]') === 0; }).length;
   const failed = out.length - passed;
   return { text: out.join('\n') + '\n\nSelf-test: ' + passed + ' passed, ' + failed + ' failed.', failed: failed, passed: passed };
@@ -1557,6 +1790,7 @@ if (params.has('selftest')) {
   if (DEMO) {
     // ?demo=1&t=4 —— 直接快进模拟若干秒，用于截图核对实际战斗画面
     newGame();
+    if (params.has('ammo')) G.ammo = clamp(parseInt(params.get('ammo'), 10) || 0, 0, AMMO.length - 1);
     const secs = parseFloat(params.get('t') || '4');
     for (let i = 0; i < Math.floor(secs * 60); i++) {
       keys['Space'] = true;
