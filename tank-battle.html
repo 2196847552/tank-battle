@@ -14,7 +14,7 @@
   canvas {
     display: block; background: #0a0e16; border-radius: 14px; cursor: pointer;
     box-shadow: 0 0 0 1px #1b263a, 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 90px rgba(40, 130, 220, 0.10);
-    width: min(1224px, 96vw, calc((100vh - 54px) * 1224 / 880));
+    width: min(1320px, 96vw, calc((100vh - 54px) * 1320 / 920));
     height: auto;
   }
   #tip { color: #5d6f8c; font-size: 13px; letter-spacing: 1px; user-select: none; }
@@ -29,8 +29,8 @@
 </head>
 <body>
 <div id="wrap">
-  <canvas id="game" width="1224" height="880"></canvas>
-  <div id="tip">WASD / 方向键 移动 · 空格 射击 · Q/E 切换炮弹 · P 暂停 · R 重开 · M 静音</div>
+  <canvas id="game" width="1320" height="920"></canvas>
+  <div id="tip">WASD / 方向键 移动 · 空格 射击 · Z/X 换坦克 · Q/E 换炮弹 · P 暂停 · R 重开 · M 静音</div>
 </div>
 <pre id="testout"></pre>
 <script>
@@ -39,10 +39,10 @@
 // =====================================================================
 //  常量与地图数据
 // =====================================================================
-const W = 612, H = 440, SCALE = 2;
+const W = 660, H = 460, SCALE = 2;
 const BIG = 32, CELL = 16, GRID = 13, CG = 26;
 const FX = 12, FY = 12, FW = GRID * BIG, FH = GRID * BIG;
-const HX = 440, HY = 12, HW = 160, HH = 416;
+const HX = 440, HY = 12, HW = 208, HH = 436;
 const MAX_LEVEL = 5;
 const UP = 0, RIGHT = 1, DOWN = 2, LEFT = 3;
 const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
@@ -136,8 +136,19 @@ const PAL = {
   scout: { hull: '#e2574a', hullLight: '#ff9c8f', hullDark: '#8a2722', turret: '#f26c5e', barrel: '#ffd6cc', muzzle: '#ffffff', track: '#5c6577', trackDark: '#2b3240' },
   armored: { hull: '#e9b23a', hullLight: '#ffe695', hullDark: '#8e6316', turret: '#f9cc58', barrel: '#fff3c6', muzzle: '#ffffff', track: '#6d6b56', trackDark: '#363429' },
   armoredDmg: { hull: '#c3873a', hullLight: '#e8bd7c', hullDark: '#6d4a16', turret: '#d39a46', barrel: '#ffe6bd', muzzle: '#ffffff', track: '#5e5b4c', trackDark: '#2f2d24' },
-  bonus: { hull: '#ffe27a', hullLight: '#ffffff', hullDark: '#c08a1a', turret: '#fff1a6', barrel: '#ffffff', muzzle: '#ffffff', track: '#c9b77a', trackDark: '#7a6a3a' }
+  bonus: { hull: '#ffe27a', hullLight: '#ffffff', hullDark: '#c08a1a', turret: '#fff1a6', barrel: '#ffffff', muzzle: '#ffffff', track: '#c9b77a', trackDark: '#7a6a3a' },
+  playerFast: { hull: '#2fd6c0', hullLight: '#a8fff2', hullDark: '#147a6d', turret: '#3ee8d2', barrel: '#e0fffb', muzzle: '#ffffff', track: '#5f7a80', trackDark: '#2a3b40' },
+  playerHeavy: { hull: '#3f9a5e', hullLight: '#9fe0b2', hullDark: '#1d5a35', turret: '#4fb573', barrel: '#d4f5de', muzzle: '#ffffff', track: '#5c6672', trackDark: '#2a313a' },
+  playerPower: { hull: '#8fdc3c', hullLight: '#e0ffab', hullDark: '#4d7a15', turret: '#a6ee52', barrel: '#f4ffd9', muzzle: '#ffffff', track: '#6b6f5c', trackDark: '#33352b' }
 };
+
+// 坦克类型（Z/X 或点击右侧面板切换）：影响移动速度、装填速度、装甲、弹速
+const TANKS = [
+  { name: '标准型', desc: '均衡之选', speed: 122, reloadMul: 1.00, armor: 0, bulletMul: 1.00, pal: 'player' },
+  { name: '疾风型', desc: '速度↑ 装填慢', speed: 170, reloadMul: 1.15, armor: 0, bulletMul: 1.00, pal: 'playerFast' },
+  { name: '重装型', desc: '装甲+1 速度慢', speed: 90, reloadMul: 1.00, armor: 1, bulletMul: 1.00, pal: 'playerHeavy' },
+  { name: '火力型', desc: '射速↑ 弹速↑', speed: 112, reloadMul: 0.75, armor: 0, bulletMul: 1.10, pal: 'playerPower' }
+];
 
 // 炮弹类型（Q/E 或数字键 1-4、或点击右侧面板切换）
 // blast>0 为高爆：命中后以落点为圆心半径 blast 范围爆炸；pierce 为穿甲：可击穿钢墙并贯穿敌军；triple 为散弹：一次三发平行弹
@@ -154,6 +165,7 @@ const AMMO = [
 const G = {
   state: 'title', level: 1, score: 0, lives: 3, power: 1, kills: 0, muted: false,
   ammo: 0, volleySeq: 0, ammoRects: [],
+  tank: 0, tankRects: [],
   grid: null, baseAlive: true, reason: '',
   player: null, bullets: [], enemies: [], effects: [], powerups: [],
   remaining: 0, stageTotal: 0, spawnTimer: 0, spawnIdx: 0, spawnCount: 0, nextId: 1,
@@ -278,7 +290,8 @@ function loadLevel(lvl) {
   G.bullets = []; G.enemies = []; G.effects = []; G.powerups = [];
   G.remaining = 6 + lvl * 3; G.stageTotal = G.remaining;
   G.spawnIdx = 0; G.spawnTimer = 1.2; G.spawnCount = 0;
-  G.player = { x: SPAWN_BX * BIG, y: SPAWN_BY * BIG, dir: UP, speed: 122, alive: true, invuln: 2.6, fireCd: 0, tread: 0 };
+  const td = TANKS[G.tank];
+  G.player = { x: SPAWN_BX * BIG, y: SPAWN_BY * BIG, dir: UP, speed: td.speed, alive: true, invuln: 2.6, fireCd: 0, tread: 0, armor: td.armor, maxArmor: td.armor };
   G.state = 'intro'; G.timer = 1.4; G.shake = 0;
 }
 
@@ -403,6 +416,21 @@ function setAmmo(i) {
   if (i !== G.ammo) { G.ammo = i; sfx('select'); }
 }
 function cycleAmmo(d) { setAmmo(G.ammo + d); }
+function tankPal() { return PAL[TANKS[G.tank].pal]; }
+function setTank(i) {
+  i = ((i % TANKS.length) + TANKS.length) % TANKS.length;
+  if (i !== G.tank) {
+    G.tank = i;
+    const td = TANKS[i];
+    if (G.player) {
+      G.player.speed = td.speed;
+      G.player.armor = td.armor;
+      G.player.maxArmor = td.armor;
+    }
+    sfx('select');
+  }
+}
+function cycleTank(d) { setTank(G.tank + d); }
 function firePlayer() {
   const p = G.player;
   if (!p || !p.alive) return;
@@ -418,6 +446,7 @@ function firePlayer() {
   }
   if (cnt >= maxShots) return;
   const seq = ++G.volleySeq;
+  const td = TANKS[G.tank];
   const cx = p.x + 16 + DX[p.dir] * 20;
   const cy = p.y + 16 + DY[p.dir] * 20;
   const offsets = def.triple ? [-9, 0, 9] : [0];
@@ -425,7 +454,7 @@ function firePlayer() {
   for (let i = 0; i < offsets.length; i++) {
     const ox = cx + perpX * offsets[i], oy = cy + perpY * offsets[i];
     G.bullets.push({
-      x: ox, y: oy, dir: p.dir, isPlayer: true, speed: def.speed, alive: true,
+      x: ox, y: oy, dir: p.dir, isPlayer: true, speed: def.speed * td.bulletMul, alive: true,
       power: G.power, ammo: G.ammo, volley: seq, hitIds: []
     });
     G.effects.push({ type: 'muzzle', x: ox, y: oy, t: 0, life: 0.08 });
@@ -433,6 +462,7 @@ function firePlayer() {
   let rl = def.reload;
   if (G.ammo === 0) rl = G.power >= 3 ? 0.17 : G.power === 2 ? 0.22 : 0.27;
   else if (G.power >= 3) rl *= 0.85;
+  rl *= td.reloadMul;
   p.fireCd = rl;
   sfx('shoot');
 }
@@ -455,6 +485,17 @@ function updatePlayer(dt) {
 }
 function hitPlayer() {
   const p = G.player;
+  const td = TANKS[G.tank];
+  // 重装型坦克的额外装甲：先抵消一次伤害
+  if (p.armor > 0) {
+    p.armor--;
+    p.invuln = Math.max(p.invuln, 1.4);
+    addExplosion(p.x + 16, p.y + 16, false);
+    addPopup(p.x + 16, p.y - 6, '装甲抵挡！', '#9fe0b2');
+    G.shake = Math.max(G.shake, 4);
+    sfx('clink');
+    return;
+  }
   G.lives--;
   G.power = Math.max(1, G.power - 1);
   addExplosion(p.x + 16, p.y + 16, true);
@@ -472,6 +513,7 @@ function hitPlayer() {
   }
   p.x = SPAWN_BX * BIG; p.y = SPAWN_BY * BIG; p.dir = UP;
   p.alive = true; p.invuln = 2.6; p.fireCd = 0.2;
+  p.armor = td.armor; p.maxArmor = td.armor;
 }
 function destroyBase() {
   if (!G.baseAlive) return;
@@ -838,6 +880,8 @@ window.addEventListener('keydown', function (e) {
   if (e.code === 'KeyM') G.muted = !G.muted;
   if (e.code === 'KeyQ') cycleAmmo(-1);
   if (e.code === 'KeyE') cycleAmmo(1);
+  if (e.code === 'KeyZ') cycleTank(-1);
+  if (e.code === 'KeyX') cycleTank(1);
   if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4') {
     setAmmo(parseInt(e.code.slice(5), 10) - 1);
   }
@@ -862,6 +906,10 @@ canvas.addEventListener('click', function (e) {
   const rect = canvas.getBoundingClientRect();
   const lx = (e.clientX - rect.left) * (W / rect.width);
   const ly = (e.clientY - rect.top) * (H / rect.height);
+  for (let i = 0; i < G.tankRects.length; i++) {
+    const r = G.tankRects[i];
+    if (lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h) { setTank(i); return; }
+  }
   for (let i = 0; i < G.ammoRects.length; i++) {
     const r = G.ammoRects[i];
     if (lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h) { setAmmo(i); return; }
@@ -1116,13 +1164,19 @@ function drawPlayer() {
   const p = G.player;
   if (!p || !p.alive) return;
   const px = FX + Math.round(p.x), py = FY + Math.round(p.y);
-  drawTank(ctx, px, py, p.dir, PAL.player, p.tread, 1);
+  drawTank(ctx, px, py, p.dir, tankPal(), p.tread, 1);
   // 常亮绿色光圈，一眼找到自己
   const pulse = 0.5 + 0.5 * Math.sin(G.time * 5);
   ctx.save();
   ctx.strokeStyle = 'rgba(120,255,165,' + (0.32 + 0.36 * pulse) + ')';
   ctx.lineWidth = 1.8;
   rr(ctx, px - 3, py - 3, 38, 38, 6); ctx.stroke();
+  // 重装型剩余装甲：外圈钢蓝色护甲环
+  if (p.armor > 0) {
+    ctx.strokeStyle = 'rgba(190,215,255,0.9)';
+    ctx.lineWidth = 1.5;
+    rr(ctx, px - 5.5, py - 5.5, 43, 43, 8); ctx.stroke();
+  }
   ctx.restore();
   // 头顶「你」标记（贴近战场顶部时自动翻到坦克下方，避免被裁掉）
   const bob = Math.sin(G.time * 4) * 1.5;
@@ -1280,7 +1334,7 @@ function drawSidebar() {
   }
   ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 50, HW - 24, 1);
 
-  // 关卡（单行：左标签，右数值）
+  // 关卡
   ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7c8ba5';
   ctx.fillText('关卡  STAGE', x, y0 + 59);
@@ -1290,7 +1344,7 @@ function drawSidebar() {
   ctx.fillText(String(G.level), x0 + HW - 46, y0 + 55);
   ctx.font = 'bold 11px Consolas, monospace';
   ctx.fillStyle = '#7c8ba5';
-  ctx.fillText('/ ' + MAX_LEVEL, x0 + HW - 12, y0 + 60);
+  ctx.fillText('/ ' + MAX_LEVEL, x0 + HW - 14, y0 + 60);
   ctx.textAlign = 'left';
 
   // 得分
@@ -1303,14 +1357,15 @@ function drawSidebar() {
   while (sc.length < 6) sc = '0' + sc;
   ctx.fillText(sc, x, y0 + 91);
 
-  // 生命
+  // 生命（图标采用当前坦克配色）
+  const tp = tankPal();
   ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7c8ba5';
   ctx.fillText('生命  LIVES', x, y0 + 126);
   const slotCount = Math.max(3, G.lives);
   for (let i = 0; i < slotCount; i++) {
     const px = x + i * 18, py = y0 + 137;
-    if (i < G.lives) drawTank(ctx, px, py, UP, PAL.player, 0, 16 / 32);
+    if (i < G.lives) drawTank(ctx, px, py, UP, tp, 0, 16 / 32);
     else {
       rr(ctx, px + 2, py + 2, 12, 12, 3);
       ctx.fillStyle = '#1b2332'; ctx.fill();
@@ -1323,62 +1378,94 @@ function drawSidebar() {
   ctx.fillStyle = '#7c8ba5';
   ctx.fillText('敌军  ENEMIES', x, y0 + 160);
   for (let i = 0; i < G.stageTotal; i++) {
-    const col = i % 7, row = Math.floor(i / 7);
-    const px = x + col * 16, py = y0 + 171 + row * 15;
+    const col = i % 10, row = Math.floor(i / 10);
+    const px = x + col * 17, py = y0 + 171 + row * 15;
     if (i < G.remaining) drawTank(ctx, px, py, DOWN, PAL.scout, 0, 13 / 32);
     else { ctx.fillStyle = '#1e2737'; ctx.fillRect(px + 3, py + 4, 8, 8); }
   }
-  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 236, HW - 24, 1);
+  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 222, HW - 24, 1);
 
-  // 炮弹类型选择（可点击）
+  // 坦克类型选择（2x2，可点击）
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#7c8ba5';
-  ctx.fillText('炮弹  AMMO', x, y0 + 243);
+  ctx.fillText('坦克  TANK', x, y0 + 227);
   ctx.textAlign = 'right';
   ctx.font = '9px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#5f7391';
-  ctx.fillText('Q / E 或 1-4', x0 + HW - 12, y0 + 245);
+  ctx.fillText('Z / X 或点击', x0 + HW - 12, y0 + 229);
   ctx.textAlign = 'left';
-  G.ammoRects = [];
-  for (let i = 0; i < AMMO.length; i++) {
-    const cy = y0 + 259 + i * 24;
-    const rx = x0 + 10, rw = HW - 20, rh = 21;
-    G.ammoRects.push({ x: rx, y: cy, w: rw, h: rh });
-    const sel = G.ammo === i;
-    rr(ctx, rx, cy, rw, rh, 5);
+  G.tankRects = [];
+  const chipW = 89, gap = 6, cx0 = x0 + 10;
+  for (let i = 0; i < TANKS.length; i++) {
+    const col = i % 2, row = Math.floor(i / 2);
+    const cx = cx0 + col * (chipW + gap), cy = y0 + 242 + row * 32, chh = 29;
+    G.tankRects.push({ x: cx, y: cy, w: chipW, h: chh });
+    const sel = G.tank === i;
+    rr(ctx, cx, cy, chipW, chh, 5);
     ctx.fillStyle = sel ? 'rgba(80,225,130,0.16)' : 'rgba(255,255,255,0.03)';
     ctx.fill();
     ctx.strokeStyle = sel ? '#5fe08c' : '#26344c';
     ctx.lineWidth = sel ? 1.6 : 1;
     ctx.stroke();
-    rr(ctx, rx + 5, cy + 4.5, 12, 12, 3);
+    drawTank(ctx, cx + 5, cy + 4.5, UP, PAL[TANKS[i].pal], 0, 20 / 32);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.font = (sel ? 'bold ' : '') + '10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+    ctx.fillStyle = sel ? '#eaffe9' : '#c3d2e6';
+    ctx.fillText(TANKS[i].name, cx + 28, cy + 3.5);
+    ctx.font = '8px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+    ctx.fillStyle = sel ? '#9fe8b5' : '#7c8ba5';
+    ctx.fillText(TANKS[i].desc, cx + 28, cy + 16.5);
+  }
+  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 310, HW - 24, 1);
+
+  // 炮弹类型选择（2x2，可点击）
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = 'bold 10.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.fillStyle = '#7c8ba5';
+  ctx.fillText('炮弹  AMMO', x, y0 + 315);
+  ctx.textAlign = 'right';
+  ctx.font = '9px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.fillStyle = '#5f7391';
+  ctx.fillText('Q / E 或 1-4', x0 + HW - 12, y0 + 317);
+  ctx.textAlign = 'left';
+  G.ammoRects = [];
+  for (let i = 0; i < AMMO.length; i++) {
+    const col = i % 2, row = Math.floor(i / 2);
+    const cx = cx0 + col * (chipW + gap), cy = y0 + 330 + row * 29, chh = 25;
+    G.ammoRects.push({ x: cx, y: cy, w: chipW, h: chh });
+    const sel = G.ammo === i;
+    rr(ctx, cx, cy, chipW, chh, 5);
+    ctx.fillStyle = sel ? 'rgba(80,225,130,0.16)' : 'rgba(255,255,255,0.03)';
+    ctx.fill();
+    ctx.strokeStyle = sel ? '#5fe08c' : '#26344c';
+    ctx.lineWidth = sel ? 1.6 : 1;
+    ctx.stroke();
+    rr(ctx, cx + 4, cy + 6.5, 12, 12, 3);
     ctx.fillStyle = sel ? '#5fe08c' : '#2a3850';
     ctx.fill();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = 'bold 9px Consolas, monospace';
     ctx.fillStyle = sel ? '#06210f' : '#9fb2cc';
-    ctx.fillText(String(i + 1), rx + 11, cy + 11);
-    drawAmmoIcon(rx + 28, cy + 10.5, i);
+    ctx.fillText(String(i + 1), cx + 10, cy + 13);
+    drawAmmoIcon(cx + 24, cy + 12.5, i);
     ctx.textAlign = 'left';
-    ctx.font = (sel ? 'bold ' : '') + '11.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+    ctx.font = (sel ? 'bold ' : '') + '11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
     ctx.fillStyle = sel ? '#eaffe9' : '#b3c4dc';
-    ctx.fillText(AMMO[i].name, rx + 40, cy + 11.5);
+    ctx.fillText(AMMO[i].name, cx + 36, cy + 13);
     ctx.textBaseline = 'top';
   }
 
-  // 操作 & 提示
+  // 底部操作提示
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#22304a'; ctx.fillRect(x, y0 + 390, HW - 24, 1);
   ctx.font = '10px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#8ea2bf';
-  ctx.fillText('WASD 移动 · 空格 射击', x, y0 + 359);
-  ctx.fillText('P 暂停 · R 重开 · M 静音', x, y0 + 373);
-  ctx.font = 'bold 11px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
+  ctx.fillText('WASD 移动 · 空格 射击', x, y0 + 396);
+  ctx.fillText('P 暂停 · R 重开 · M 静音', x, y0 + 409);
+  ctx.font = 'bold 10px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#8df7aa';
-  ctx.fillText('你 = 绿色坦克', x, y0 + 389);
-  ctx.font = '9.5px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
-  ctx.fillStyle = '#93a7c4';
-  ctx.fillText('头顶有「你」标记和光圈', x, y0 + 403);
+  ctx.fillText('你 = 绿色系坦克（头顶「你」）', x, y0 + 422);
 }
 
 // =====================================================================
@@ -1467,38 +1554,39 @@ function drawTitle() {
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.font = 'bold 12px Consolas, monospace';
   ctx.fillStyle = '#5f88c9';
-  ctx.fillText('C L A S S I C   A R C A D E', W / 2, 46);
+  ctx.fillText('C L A S S I C   A R C A D E', W / 2, 38);
 
-  const tg = ctx.createLinearGradient(0, 70, 0, 140);
+  const tg = ctx.createLinearGradient(0, 56, 0, 124);
   tg.addColorStop(0, '#d6ffe2'); tg.addColorStop(0.5, '#63ef8f'); tg.addColorStop(1, '#1fa85a');
   ctx.save();
   ctx.font = '900 74px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.shadowColor = 'rgba(60,230,120,0.45)'; ctx.shadowBlur = 26;
   ctx.fillStyle = tg;
-  ctx.fillText('坦克大战', W / 2, 106);
+  ctx.fillText('坦克大战', W / 2, 92);
   ctx.restore();
   ctx.font = 'bold 15px Consolas, monospace';
   ctx.fillStyle = '#7fb2ff';
-  ctx.fillText('T A N K   B A T T L E', W / 2, 166);
+  ctx.fillText('T A N K   B A T T L E', W / 2, 146);
 
-  const ty = 236;
+  const ty = 216;
   drawTank(ctx, W / 2 - 150, ty - 32, UP, PAL.player, 0, 2);
   drawTag(W / 2 - 118, ty - 50, '你', '#7dffa5', '#062010', 1.5);
   drawTank(ctx, W / 2 - 14, ty - 32, DOWN, PAL.scout, 0, 2);
   drawTank(ctx, W / 2 + 70, ty - 32, DOWN, PAL.armored, 0, 2);
 
-  const bx = W / 2 - 196, by = 274, bw = 392, bh = 114;
+  const bx = W / 2 - 196, by = 254, bw = 392, bh = 140;
   rr(ctx, bx, by, bw, bh, 12);
   ctx.fillStyle = 'rgba(13,19,31,0.92)'; ctx.fill();
   ctx.strokeStyle = '#26364f'; ctx.lineWidth = 1.5; ctx.stroke();
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   const lines = [
-    ['W A S D / 方向键', '移动你的绿色坦克'],
+    ['W A S D / 方向键', '移动你的坦克'],
     ['空格 / J', '发射炮弹'],
+    ['Z / X', '切换坦克类型（或点右侧面板）'],
     ['Q / E / 1-4', '切换炮弹类型（或点右侧面板）'],
     ['P / R / M', '暂停 / 重新开始 / 静音']
   ];
-  let ly = by + 17;
+  let ly = by + 18;
   for (let i = 0; i < lines.length; i++) {
     ctx.font = 'bold 12px Consolas, monospace';
     ctx.fillStyle = '#ffd75e';
@@ -1506,17 +1594,17 @@ function drawTitle() {
     ctx.font = '13px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
     ctx.fillStyle = '#c7d5ea';
     ctx.fillText(lines[i][1], bx + 168, ly);
-    ly += 26;
+    ly += 25;
   }
   ctx.textAlign = 'center';
   ctx.font = '12px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = '#8aa0be';
-  ctx.fillText('守住底部金色基地 · 消灭全部敌军 · 共 5 关 · 4 种炮弹', W / 2, 400);
+  ctx.fillText('守住底部金色基地 · 4 种坦克 · 4 种炮弹 · 共 5 关', W / 2, 405);
 
   const a = 0.55 + 0.45 * Math.sin(G.time * 4);
   ctx.font = 'bold 17px "Microsoft YaHei UI","Microsoft YaHei",sans-serif';
   ctx.fillStyle = 'rgba(140,255,175,' + a + ')';
-  ctx.fillText('按 空格 / 回车 或 点击屏幕  开始游戏', W / 2, 424);
+  ctx.fillText('按 空格 / 回车 或 点击屏幕  开始游戏', W / 2, 431);
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
 }
 
@@ -1558,7 +1646,7 @@ function render() {
 // =====================================================================
 function runSelfTest() {
   G.muted = true;
-  G.ammo = 0; G.volleySeq = 0;
+  G.ammo = 0; G.volleySeq = 0; G.tank = 0;
   const out = [];
   const check = function (ok, name) { out.push((ok ? '[PASS] ' : '[FAIL] ') + name); };
 
@@ -1771,6 +1859,43 @@ function runSelfTest() {
   check(wrapped && G.ammo === 1, 'Q/E 循环切换与数字键选择炮弹类型');
   G.ammo = 0;
 
+  // 24 坦克类型切换
+  setTank(0);
+  newGame(); G.state = 'playing'; G.grid.fill(EMPTY); G.enemies = []; G.bullets = []; G.remaining = 1; G.spawnTimer = 99999;
+  let tankOk = true;
+  for (let i = 0; i < TANKS.length; i++) {
+    setTank(i);
+    if (G.player.speed !== TANKS[i].speed || G.player.armor !== TANKS[i].armor) tankOk = false;
+  }
+  setTank(0);
+  cycleTank(-1);
+  const wrapTank = G.tank === TANKS.length - 1;
+  setTank(3);
+  check(tankOk && wrapTank && G.tank === 3, 'Z/X 循环切换，4 种坦克的速度与装甲属性生效');
+
+  // 25 疾风型 / 重装型 / 火力型 各自特性
+  setTank(1);
+  const p1 = G.player;
+  p1.x = 4 * BIG; p1.y = 10 * BIG; p1.dir = UP; p1.invuln = 0;
+  G.lives = 3; G.power = 1; G.ammo = 0; p1.fireCd = 0; G.bullets = [];
+  firePlayer();
+  const fastOk = p1.speed === 170 && G.bullets[0] && G.bullets[0].speed === 370;
+  setTank(2);
+  p1.invuln = 0; p1.armor = 1; p1.maxArmor = 1; G.lives = 3; G.bullets = [];
+  G.bullets.push({ x: p1.x + 16, y: p1.y + 8, dir: DOWN, isPlayer: false, speed: 220, alive: true, power: 1 });
+  updateBullets(1 / 30);
+  const heavyOk = G.lives === 3 && p1.armor === 0 && p1.invuln > 0 && p1.alive;
+  p1.invuln = 0; G.bullets = [];
+  G.bullets.push({ x: p1.x + 16, y: p1.y + 8, dir: DOWN, isPlayer: false, speed: 220, alive: true, power: 1 });
+  updateBullets(1 / 30);
+  const heavy2Ok = G.lives === 2;
+  setTank(3);
+  p1.fireCd = 0; G.power = 1; G.ammo = 0; G.bullets = [];
+  firePlayer();
+  const powerOk = Math.abs(p1.fireCd - 0.27 * 0.75) < 1e-6 && G.bullets[0] && Math.abs(G.bullets[0].speed - 370 * 1.1) < 1e-6;
+  check(fastOk && heavyOk && heavy2Ok && powerOk, '疾风型更快 / 重装型多抗一炮 / 火力型装填与弹速更快');
+  setTank(0); G.ammo = 0;
+
   const passed = out.filter(function (s) { return s.indexOf('[PASS]') === 0; }).length;
   const failed = out.length - passed;
   return { text: out.join('\n') + '\n\nSelf-test: ' + passed + ' passed, ' + failed + ' failed.', failed: failed, passed: passed };
@@ -1791,6 +1916,7 @@ if (params.has('selftest')) {
     // ?demo=1&t=4 —— 直接快进模拟若干秒，用于截图核对实际战斗画面
     newGame();
     if (params.has('ammo')) G.ammo = clamp(parseInt(params.get('ammo'), 10) || 0, 0, AMMO.length - 1);
+    if (params.has('tank')) { G.tank = clamp(parseInt(params.get('tank'), 10) || 0, 0, TANKS.length - 1); loadLevel(G.level); }
     const secs = parseFloat(params.get('t') || '4');
     for (let i = 0; i < Math.floor(secs * 60); i++) {
       keys['Space'] = true;
